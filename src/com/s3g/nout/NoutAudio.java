@@ -23,6 +23,7 @@ final class NoutAudio {
     private final ConcurrentLinkedQueue<Runnable> commands = new ConcurrentLinkedQueue<>();
     private volatile boolean closed;
     volatile boolean playing, active;
+    private volatile int auditionMask;
     volatile NoutCapture capture;
     volatile int outputRate, bufferFrames, underruns;
     volatile boolean fast;
@@ -40,7 +41,26 @@ final class NoutAudio {
     }
 
     void move(int head, float radius, float phase, boolean held, boolean angular) {
-        command(() -> engine.move(head, radius, phase, held, angular, active));
+        command(() -> engine.move(head, radius, phase, held, angular, playing && active));
+    }
+
+    // Touch ownership changes on the UI thread. The audio thread samples it per block.
+    void audition(int head, boolean enabled) {
+        int bit = 1 << head;
+        auditionMask = enabled ? auditionMask | bit : auditionMask & ~bit;
+        if (enabled) error = "";
+        LockSupport.unpark(thread);
+    }
+
+    boolean auditioning() { return auditionMask != 0; }
+
+    void stopAuditions() {
+        auditionMask = 0;
+        LockSupport.unpark(thread);
+    }
+
+    private boolean outputNeeded() {
+        return !closed && (playing || auditionMask != 0 || engine.auditionTail());
     }
 
     void play(boolean enabled) {
@@ -59,7 +79,7 @@ final class NoutAudio {
         short[] buffer = new short[NoutEngine.BLOCK * 2];
         while (!closed) {
             drainCommands();
-            if (!playing) {
+            if (!playing && auditionMask == 0) {
                 LockSupport.park();
                 continue;
             }
@@ -79,10 +99,10 @@ final class NoutAudio {
                 fast = track.getPerformanceMode() == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY;
                 underruns = 0;
                 prime(track, buffer);
-                if (!playing || closed) continue;
+                if (!outputNeeded()) continue;
                 track.play();
                 int blocks = 0;
-                while (playing && !closed) {
+                while (outputNeeded()) {
                     drainCommands();
                     if (requested < capacity) {
                         int next = engine.playbackBufferFrames(compactFrames, outputRate);
@@ -93,23 +113,24 @@ final class NoutAudio {
                             requested = next;
                         }
                     }
-                    engine.render(buffer);
+                    engine.render(buffer, playing, auditionMask);
                     NoutCapture session = capture;
                     NoutTake take = NoutTake.active;
                     long takeStamp = take == null ? 0 : NoutTake.timeUs();
                     long time = session == null ? 0 : SystemClock.elapsedRealtime();
-                    for (int written = 0; written < buffer.length && playing && !closed;) {
+                    for (int written = 0; written < buffer.length && !closed;) {
                         int result = track.write(buffer, written, buffer.length - written, AudioTrack.WRITE_BLOCKING);
                         if (result <= 0) throw new IOException("Audio output disconnected");
                         written += result;
                     }
-                    if (session != null && playing && !closed) session.audio(buffer, outputRate, time);
-                    if (take != null && playing && !closed) take.audio(buffer, outputRate, takeStamp);
+                    if (session != null && !closed) session.audio(buffer, outputRate, time);
+                    if (take != null && !closed) take.audio(buffer, outputRate, takeStamp);
                     if (++blocks % 25 == 0) underruns = track.getUnderrunCount();
                 }
             } catch (IOException | IllegalStateException | IllegalArgumentException failure) {
                 error = failure.getMessage() == null ? "Audio output unavailable" : failure.getMessage();
                 playing = false;
+                auditionMask = 0;
             } finally {
                 if (track != null) {
                     try {
@@ -129,8 +150,9 @@ final class NoutAudio {
     private void prime(AudioTrack track, short[] buffer) throws IOException {
         // Fill the fast track before starting its clock to avoid a startup underrun.
         int remaining = bufferFrames * 2;
-        while (remaining > 0 && playing && !closed) {
-            engine.render(buffer);
+        while (remaining > 0 && outputNeeded()) {
+            drainCommands();
+            engine.render(buffer, playing, auditionMask);
             int count = Math.min(remaining, buffer.length);
             int written = track.write(buffer, 0, count, AudioTrack.WRITE_NON_BLOCKING);
             if (written < 0) throw new IOException("Audio output could not be primed");

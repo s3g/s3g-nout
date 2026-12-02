@@ -37,7 +37,9 @@ needed. Keep the keystore private.
   **Formant**. The selected engine's
   controls stay active while you drag. Radius-only drags and radius recording
   let the angular clock keep running. **Rate** sets the head's signed speed.
-  An angular drag can still audition a head at zero rate. A solid arc marks
+  Drag a head while paused to hear its ring blend. A head at zero rate
+  can also audition while you drag across rings. The sound fades on release
+  and the audition only follows the heads you touch. A solid arc marks
   Loop, dots mark Grains, grouped ticks mark Wavesets, and alternating
   ticks mark Formant. The blend line stays visible on deselected heads.
 - The **Engine** inspector follows the selected head. Loop shows its

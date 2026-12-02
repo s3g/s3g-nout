@@ -122,7 +122,10 @@ public final class NoutActivity extends Activity {
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
                 .setOnAudioFocusChangeListener(change -> {
-                    if (change < 0) { stopPreview(); if (audio.playing) stopPlayback(); }
+                    if (change < 0) {
+                        stopPreview();
+                        if (audio.playing || audio.auditioning()) stopPlayback();
+                    }
                 }, ui)
                 .build();
         audio = new NoutAudio(sources);
@@ -249,7 +252,7 @@ public final class NoutActivity extends Activity {
         captureWorker.execute(() -> {
             try {
                 NoutCapture server = new NoutCapture(getAssets(), NoutCapture.recordingFolder(getFilesDir()),
-                        getCacheDir(), store, () -> audio.playing);
+                        getCacheDir(), store, () -> audio.playing || audio.active);
                 ui.post(() -> {
                     if (isDestroyed() || request != captureRequest) {
                         server.close();
@@ -547,6 +550,11 @@ public final class NoutActivity extends Activity {
 
     void grab(int head, boolean radial, boolean angular, long time) {
         selectHead(head);
+        if (!audio.playing && !audio.auditioning()) stopPreview();
+        if (audio.playing || audio.auditioning()
+                || audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            audio.audition(head, true);
+        }
         if (!armed) return;
         if (take == null) take = new NoutMotionTake(time, groupMotion);
         take.grab(head, radial, angular, time);
@@ -562,6 +570,9 @@ public final class NoutActivity extends Activity {
 
     void release(int head, boolean cancelled, long time) {
         audio.move(head, -1, -1, false, false);
+        boolean auditioning = audio.auditioning();
+        audio.audition(head, false);
+        if (auditioning && !audio.auditioning() && !audio.playing) audioManager.abandonAudioFocusRequest(focus);
         prefs.edit().putFloat("radius" + head, radii[head]).putFloat("angle" + head, angles[head]).apply();
         if (take == null || (!cancelled && !take.release(head))) return;
         NoutEngine.Motion[] result = cancelled ? null : take.finish(time, groupMotion ? NoutStore.newId() : null);
@@ -730,6 +741,7 @@ public final class NoutActivity extends Activity {
 
     private void stopPlayback() {
         if (audio.playing) audio.play(false);
+        audio.stopAuditions();
         audioManager.abandonAudioFocusRequest(focus);
         updateButtons();
     }
@@ -1307,13 +1319,13 @@ public final class NoutActivity extends Activity {
         if (!started) return;
         panels.refreshInspector();
         updateReadout();
-        if (audio.playing && audio.active) {
+        if (audio.active) {
             outputLevel.setText("Peak " + dbFs(audio.engine.outputPeak) + "   ·   RMS " + dbFs(audio.engine.outputRms));
         } else outputLevel.setText("Peak —   RMS —");
         if (!audio.error.isEmpty()) {
             play.setText("Play");
             status.setText(audio.error);
-        } else if (audio.playing && audio.active) {
+        } else if (audio.active) {
             status.setText(String.format(Locale.US, "%d Hz · %s%d frames · underruns %d", audio.outputRate,
                     audio.fast ? "fast · " : "", audio.bufferFrames, audio.underruns));
         } else status.setText(message.isEmpty() ? "Drag a head to scrub and blend" : message);

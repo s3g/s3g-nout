@@ -67,11 +67,12 @@ final class NoutEngine {
     static final class Head {
         final double[] phase = new double[COUNT];
         final double[] beforeSeek = new double[COUNT];
+        final double[] previewPhase = new double[COUNT];
         volatile long cursor;
         volatile float radius;
         double motionPhase;
         int seekRemaining;
-        float manualRadius, speed, rate, gain;
+        float manualRadius, previewRadius, speed, rate, gain;
         Motion motion;
         boolean loop, radialHeld, angularHeld, scrubbing, mute, solo;
         float level, touchMix, pitchRatio = 1f;
@@ -86,7 +87,7 @@ final class NoutEngine {
         final NoutFormant.Controls formant = new NoutFormant.Controls();
         int formantMask, waveMask, waveSeekWait, previewRemaining;
         float waveAnchor = -1, handAngle = -1;
-        boolean waveHandSeek, grainCuePending;
+        boolean waveHandSeek, grainCuePending, auditioning, auditionCue;
         void cueWaves() {
             waveMask = waveSeekWait = 0;
             waveAnchor = -1;
@@ -179,6 +180,7 @@ final class NoutEngine {
             head.mode = head.settings.mode;
             head.formantMask = 0;
             head.formant.set(head.settings, rate);
+            head.auditioning = false;
             head.scrubbing = head.angularHeld && head.mode == NoutPlayback.Mode.LOOP;
             head.touchMix = head.scrubbing ? 1f : 0f;
             head.previewRemaining = 0;
@@ -206,7 +208,7 @@ final class NoutEngine {
         Head head = heads[index];
         head.manualRadius = head.radius = radius;
         head.rate = head.speed = rate;
-        head.radialHeld = head.angularHeld = head.scrubbing = false;
+        head.radialHeld = head.angularHeld = head.scrubbing = head.auditioning = head.auditionCue = false;
         head.touchMix = 0;
         head.motionPhase = 0;
         head.seekRemaining = head.previewRemaining = 0;
@@ -230,7 +232,8 @@ final class NoutEngine {
         head.angularHeld = hand && angular;
         if (radius >= 0) {
             head.manualRadius = radius;
-            if (!activeAudio) head.radius = radius;
+            if (head.auditioning) head.previewRadius = radius;
+            if (!activeAudio && !head.auditioning) head.radius = radius;
         }
         NoutPlayback.Mode mode = head.settings.mode;
         boolean loop = mode == NoutPlayback.Mode.LOOP;
@@ -256,7 +259,8 @@ final class NoutEngine {
             phase = (float) wrap(phase);
             if (head.angularHeld) {
                 head.handAngle = phase;
-                if (loop && activeAudio) {
+                head.auditionCue = true;
+                if (loop && activeAudio && !head.auditioning && !(head.rate == 0 && head.radialHeld)) {
                     float delta = angleDelta(phase - (float) head.phase[Math.round(head.radius)]);
                     float blend = head.radialHeld ? head.manualRadius : head.radius;
                     launchAudition(head, blend, phase, delta < 0 ? -1 : 1);
@@ -269,7 +273,7 @@ final class NoutEngine {
                 head.cueWaves();
                 head.waveHandSeek = false;
             }
-            if (!waves || !head.angularHeld || !activeAudio) {
+            if (!waves || !head.angularHeld || !activeAudio || head.auditioning || (head.rate == 0 && head.radialHeld)) {
                 Arrays.fill(head.phase, phase);
                 publish(head);
             }
@@ -344,7 +348,7 @@ final class NoutEngine {
     void setEffects(NoutEffects.Settings settings) { effects.set(settings); }
     float fxPeak(boolean reverb) { return reverb ? effects.reverbPeak : effects.delayPeak; }
 
-    void render(short[] output) {
+    void render(short[] output, boolean transport, int touchedHeads) {
         Arrays.fill(mix, 0);
         for (int ring = 0; ring < COUNT; ring++) {
             sourceStep[ring] = (sourceTarget[ring] - sourceGain[ring]) / BLOCK;
@@ -361,13 +365,17 @@ final class NoutEngine {
         for (Head head : heads) anySolo |= head.solo;
         effects.begin();
         for (int index = 0; index < heads.length; index++) {
+            Head head = heads[index];
+            boolean touched = (touchedHeads & (1 << index)) != 0;
+            if (!transport && !touched && !head.auditioning) continue;
             boolean routed = effects.route(index);
             headMix = routed ? routedMix : mix;
             if (routed) Arrays.fill(routedMix, 0);
-            renderHead(heads[index], anySolo);
+            boolean audition = !transport || (head.rate == 0 && (head.radialHeld || head.auditioning));
+            renderHead(head, anySolo, audition, touched);
             if (routed) effects.route(index, routedMix, mix);
         }
-        advanceMotionClocks();
+        if (transport) advanceMotionClocks();
         effects.mix(mix);
         System.arraycopy(sourceTarget, 0, sourceGain, 0, COUNT);
         for (int i = 0; i < output.length; i += 2) {
@@ -418,11 +426,44 @@ final class NoutEngine {
         return Math.abs(target - value) < .001f ? target : value + (target - value) * .22f;
     }
 
-    private void renderHead(Head head, boolean anySolo) {
+    boolean auditionTail() {
+        for (Head head : heads) if (head.auditioning) return true;
+        return false;
+    }
+
+    private void setAudition(Head head, boolean audition) {
+        if (head.auditioning == audition) return;
+        head.auditioning = audition;
+        head.events.reset();
+        head.audition.reset();
+        head.cueWaves();
+        head.waveHandSeek = head.grainCuePending = false;
+        head.formantMask = head.seekRemaining = head.previewRemaining = 0;
+        head.touchMix = 0;
+        if (audition) {
+            head.previewRadius = head.radialHeld ? head.manualRadius : head.radius;
+            System.arraycopy(head.phase, 0, head.previewPhase, 0, COUNT);
+        }
+    }
+
+    private void cueAudition(Head head) {
+        if (head.mode == NoutPlayback.Mode.LOOP) {
+            System.arraycopy(head.previewPhase, 0, head.beforeSeek, 0, COUNT);
+            head.seekRemaining = seekFrames;
+        } else if (head.mode == NoutPlayback.Mode.WAVESETS) head.cueWaves();
+        else if (head.mode == NoutPlayback.Mode.GRAINS) head.events.cue();
+        Arrays.fill(head.previewPhase, head.handAngle);
+    }
+
+    private void renderHead(Head head, boolean anySolo, boolean audition, boolean touched) {
+        setAudition(head, audition);
+        if (audition && head.auditionCue && head.angularHeld) cueAudition(head);
+        head.auditionCue = false;
+        double[] phase = audition ? head.previewPhase : head.phase;
         float radius = head.radius;
         NoutPlayback.Settings settings = head.settings;
         boolean enabled = !head.mute && (!anySolo || head.solo);
-        Motion motion = head.loop ? head.motion : null;
+        Motion motion = !audition && head.loop ? head.motion : null;
         boolean moveRadius = motion != null && motion.radii != null && !head.radialHeld;
         boolean moveAngle = motion != null && motion.angles != null && !head.angularHeld;
         MotionClock groupClock = motion == null ? null : motion.clock;
@@ -431,8 +472,9 @@ final class NoutEngine {
         int grainLength = sampleRate * settings.size / 1000;
         int grainInterval = sampleRate / settings.density;
         float grainGain = Math.min(1f, 2f * grainInterval / grainLength);
+        float targetRadius = audition ? head.previewRadius : head.manualRadius;
         for (int frame = 0; frame < BLOCK; frame++) {
-            float target = moveRadius ? motion.radiusAt(motionPhase) : head.manualRadius;
+            float target = moveRadius ? motion.radiusAt(motionPhase) : targetRadius;
             radius += (target - radius) * spatialSlew;
             head.speed += (head.rate - head.speed) * clockSlew;
             head.panLeft += (head.targetLeft - head.panLeft) * clockSlew;
@@ -448,7 +490,7 @@ final class NoutEngine {
                 resetMotionAudition(head);
             }
             boolean loopEngine = head.mode == NoutPlayback.Mode.LOOP;
-            boolean scratch = loopEngine && (head.angularHeld || moveAngle);
+            boolean scratch = !audition && loopEngine && (head.angularHeld || moveAngle);
             if (scratch && !head.scrubbing && !head.angularHeld) {
                 System.arraycopy(head.phase, 0, head.beforeSeek, 0, COUNT);
                 head.seekRemaining = 0;
@@ -463,35 +505,36 @@ final class NoutEngine {
             }
             if (motionStep > 0) motionPhase = wrap(motionPhase + motionStep);
 
-            boolean running = head.rate != 0 || head.angularHeld;
+            boolean running = audition || head.rate != 0 || head.angularHeld;
             boolean preview = !loopEngine && (head.previewRemaining > 0 || head.grainCuePending || head.waveHandSeek);
-            float level = enabled && head.mode == settings.mode && (running || scratch || preview) ? head.level : 0;
+            boolean sounding = audition ? touched : (running || scratch || preview);
+            float level = enabled && head.mode == settings.mode && sounding ? head.level : 0;
             head.gain += (level - head.gain) * clockSlew;
             int destination = frame * 2;
             if (loopEngine) {
                 head.touchMix += ((scratch ? 1f : 0f) - head.touchMix) * clockSlew;
-                renderLoop(head, radius, head.gain * (1f - head.touchMix), destination);
+                renderLoop(head, phase, radius, head.gain * (1f - head.touchMix), destination);
                 if (head.touchMix > .0001f) renderVoices(head, head.audition, head.gain * head.touchMix, destination);
             } else if (wavesetEngine) {
                 if (running || preview) {
-                    boolean handCue = head.angularHeld || head.waveHandSeek;
+                    boolean handCue = !audition && (head.angularHeld || head.waveHandSeek);
                     float angle = handCue ? head.handAngle : motionAngle;
-                    boolean stopped = head.rate == 0;
-                    double speed = stopped ? 1 : head.speed;
+                    boolean stopped = !audition && head.rate == 0;
+                    double speed = head.rate == 0 ? 1 : head.speed;
                     float fade = stopped && !head.angularHeld
                             ? Math.min(1f, head.previewRemaining / (float) seekFrames) : 1f;
-                    renderWavesets(head, settings, radius, angle, speed, head.gain * fade, destination);
+                    renderWavesets(head, phase, settings, radius, angle, speed, head.gain * fade, destination);
                 }
             } else if (formantEngine) {
-                float fade = head.rate == 0 && !head.angularHeld
+                float fade = !audition && head.rate == 0 && !head.angularHeld
                         ? Math.min(1f, head.previewRemaining / (float) seekFrames) : 1f;
                 float gain = head.gain * fade;
                 if ((running || preview) && gain > .00001f) {
-                    renderFormant(head, radius, gain, destination);
+                    renderFormant(head, phase, radius, gain, destination);
                 } else head.formantMask = 0;
             } else {
                 if (head.grainCuePending || (running && head.events.remaining-- <= 0)) {
-                    launchGrain(head, radius, settings, grainLength, grainGain);
+                    launchGrain(head, phase, radius, settings, grainLength, grainGain);
                     head.events.remaining = head.events.nextInterval(grainInterval, settings.scatter) - 1;
                     head.grainCuePending = false;
                     if (head.rate == 0) head.previewRemaining = grainLength;
@@ -501,11 +544,12 @@ final class NoutEngine {
             if (head.previewRemaining > 0) head.previewRemaining--;
 
             boolean frozen = formantEngine ? settings.formantFreeze : !loopEngine && settings.freeze;
-            boolean advanceClock = !head.angularHeld && !moveAngle && !wavesetEngine && !frozen;
+            boolean advanceClock = (audition || !head.angularHeld) && !moveAngle && !wavesetEngine && !frozen;
             if (advanceClock || scratch || head.seekRemaining > 0) {
+                double speed = audition && head.rate == 0 ? 1 : head.speed;
                 for (int ring = 0; ring < COUNT; ring++) {
-                    double increment = (formantEngine ? sourceAdvance[ring] : advance[ring]) * head.speed;
-                    if (advanceClock) head.phase[ring] = wrap(head.phase[ring] + increment);
+                    double increment = (formantEngine ? sourceAdvance[ring] : advance[ring]) * speed;
+                    if (advanceClock) phase[ring] = wrap(phase[ring] + increment);
                     if (scratch || head.seekRemaining > 0) {
                         head.beforeSeek[ring] = wrap(head.beforeSeek[ring] + increment);
                     }
@@ -513,9 +557,13 @@ final class NoutEngine {
             }
             if (head.seekRemaining > 0) head.seekRemaining--;
         }
-        if (groupClock == null) head.motionPhase = motionPhase;
+        if (!audition && groupClock == null) head.motionPhase = motionPhase;
         head.radius = radius;
         publish(head);
+        if (audition && !touched && head.gain < .0001f) {
+            head.gain = 0f;
+            setAudition(head, false);
+        }
         int ring = Math.round(radius);
         if (head.mode == NoutPlayback.Mode.GRAINS) {
             head.visual.publishGrains(head.events);
@@ -544,18 +592,18 @@ final class NoutEngine {
         head.motionAuditionWait = 0;
     }
 
-    private void renderLoop(Head head, float radius, float gain, int destination) {
+    private void renderLoop(Head head, double[] phase, float radius, float gain, int destination) {
         if (gain < .00001f) return;
         int inner = (int) radius;
         int fraction = (int) ((radius - inner) * FADE_TABLE_SIZE);
         float fade = head.seekRemaining / (float) seekFrames;
-        readLoopTap(head, inner, FADE[FADE_TABLE_SIZE - fraction] * gain, fade, destination);
+        readLoopTap(head, phase, inner, FADE[FADE_TABLE_SIZE - fraction] * gain, fade, destination);
         if (fraction > 0 && inner + 1 < COUNT) {
-            readLoopTap(head, inner + 1, FADE[fraction] * gain, fade, destination);
+            readLoopTap(head, phase, inner + 1, FADE[fraction] * gain, fade, destination);
         }
     }
 
-    private void renderWavesets(Head head, NoutPlayback.Settings settings, float radius, float angle,
+    private void renderWavesets(Head head, double[] phase, NoutPlayback.Settings settings, float radius, float angle,
                                 double speed, float gain, int destination) {
         if (head.waveSeekWait > 0) head.waveSeekWait--;
         // Honor the final pointer location even if release falls inside the seek interval.
@@ -570,52 +618,52 @@ final class NoutEngine {
         int inner = (int) radius;
         int fraction = (int) ((radius - inner) * FADE_TABLE_SIZE);
         int mask = 1 << inner;
-        readWavesetTap(head, settings, inner, angle, speed, gain * FADE[FADE_TABLE_SIZE - fraction], destination);
+        readWavesetTap(head, phase, settings, inner, angle, speed, gain * FADE[FADE_TABLE_SIZE - fraction], destination);
         if (fraction > 0 && inner + 1 < COUNT) {
-            readWavesetTap(head, settings, inner + 1, angle, speed, gain * FADE[fraction], destination);
+            readWavesetTap(head, phase, settings, inner + 1, angle, speed, gain * FADE[fraction], destination);
             mask |= 1 << (inner + 1);
         }
         head.waveMask = mask;
     }
 
-    private void readWavesetTap(Head head, NoutPlayback.Settings settings, int ring, float angle, double speed,
+    private void readWavesetTap(Head head, double[] phase, NoutPlayback.Settings settings, int ring, float angle, double speed,
                                 float gain, int destination) {
         NoutWavesets.Reader reader = head.waves[ring];
         boolean joining = (head.waveMask & (1 << ring)) == 0;
         if (joining) reader.cue();
-        reader.tick(samples[ring], settings, joining && angle >= 0 ? angle : head.phase[ring],
+        reader.tick(samples[ring], settings, joining && angle >= 0 ? angle : phase[ring],
                 waveAdvance[ring] * speed, sampleRate);
-        head.phase[ring] = reader.position();
+        phase[ring] = reader.position();
         gain *= sourceGain[ring] + sourceStep[ring] * (destination / 2);
         headMix[destination] += reader.left * gain * head.panLeft;
         headMix[destination + 1] += reader.right * gain * head.panRight;
     }
 
-    private void renderFormant(Head head, float radius, float gain, int destination) {
+    private void renderFormant(Head head, double[] phase, float radius, float gain, int destination) {
         int inner = (int) radius;
         int fraction = (int) ((radius - inner) * FADE_TABLE_SIZE);
         int mask = 1 << inner;
-        readFormant(head, inner, gain * FADE[FADE_TABLE_SIZE - fraction], destination);
+        readFormant(head, phase, inner, gain * FADE[FADE_TABLE_SIZE - fraction], destination);
         if (fraction > 0 && inner + 1 < COUNT) {
-            readFormant(head, inner + 1, gain * FADE[fraction], destination);
+            readFormant(head, phase, inner + 1, gain * FADE[fraction], destination);
             mask |= 1 << (inner + 1);
         }
         head.formantMask = mask;
     }
 
-    private void readFormant(Head head, int ring, float gain, int destination) {
+    private void readFormant(Head head, double[] phase, int ring, float gain, int destination) {
         NoutFormant.Reader reader = head.formants[ring];
         if ((head.formantMask & (1 << ring)) == 0) reader.reset();
-        reader.tick(samples[ring], head.phase[ring], head.formant);
+        reader.tick(samples[ring], phase[ring], head.formant);
         gain *= sourceGain[ring] + sourceStep[ring] * (destination / 2);
         headMix[destination] += reader.left * gain * head.panLeft;
         headMix[destination + 1] += reader.right * gain * head.panRight;
     }
 
-    private void readLoopTap(Head head, int ring, float gain, float fade, int destination) {
+    private void readLoopTap(Head head, double[] phase, int ring, float gain, float fade, int destination) {
         if (head.scrubbing) readRing(ring, head.beforeSeek[ring], gain, head.panLeft, head.panRight, destination);
         else {
-            readRing(ring, head.phase[ring], gain * (1 - fade), head.panLeft, head.panRight, destination);
+            readRing(ring, phase[ring], gain * (1 - fade), head.panLeft, head.panRight, destination);
             if (fade > 0) readRing(ring, head.beforeSeek[ring], gain * fade, head.panLeft, head.panRight, destination);
         }
     }
@@ -634,7 +682,7 @@ final class NoutEngine {
         voice.advanceB = advance[voice.outer] * direction;
     }
 
-    private void launchGrain(Head head, float radius, NoutPlayback.Settings settings, int length, float gain) {
+    private void launchGrain(Head head, double[] phase, float radius, NoutPlayback.Settings settings, int length, float gain) {
         NoutPlayback.Voice voice = startVoice(head.events, radius, length, gain);
         float offset = (head.events.random() * 2 - 1) * settings.spray / 100f;
         int direction = head.rate < 0 ? -1 : 1;
@@ -644,8 +692,8 @@ final class NoutEngine {
             voice.left = FADE[FADE_TABLE_SIZE - pan] * 1.41421356f;
             voice.right = FADE[pan] * 1.41421356f;
         }
-        voice.a = wrap(head.phase[voice.inner] + offset);
-        voice.b = wrap(head.phase[voice.outer] + offset);
+        voice.a = wrap(phase[voice.inner] + offset);
+        voice.b = wrap(phase[voice.outer] + offset);
         voice.advanceA = advance[voice.inner] * direction * head.pitchRatio;
         voice.advanceB = advance[voice.outer] * direction * head.pitchRatio;
     }
