@@ -118,11 +118,18 @@ with Python 3 and ADB from Android SDK Platform Tools on PATH.
 python3 scripts/usb-capture.py
 ```
 
-Enter the eight-digit code shown on the tablet. A Chromium browser can
-monitor the stereo mix, control NOUT's Play/Pause, save the incoming
-PCM as a stereo WAV, or record the NOUT screen and stereo audio together.
-The browser video uses WebM in tested Chromium versions. The screen
-stream uses up to 960 pixels across at 10 frames per second.
+Enter the eight-digit code shown on the tablet. **Monitor on computer**
+plays NOUT's stereo mix over USB. The browser can also control NOUT's
+Play/Pause and save the incoming PCM with **Record WAV**.
+
+**Show screen preview** is off by default. Turn it on for a live view up
+to 1600 × 1000. **Record MP4 + audio** captures NOUT at up to 2560 × 1600
+even with the preview off. Frame rate depends on the tablet. The tested
+Galaxy Tab S SM-T700 recorded about 4 frames per second at full
+resolution. Select **Stop recording** to download the MP4 with H.264 video and stereo AAC audio.
+Use a browser with H.264 and AAC recording support, such as Chrome on the
+tested Mac. Leave the preview off for audio monitoring or WAV recording
+without sending screen frames.
 
 The connection stays on USB and uses the computer's loopback address.
 Capture reads NOUT's own view and final mix before the tablet's speaker

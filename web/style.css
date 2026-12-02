@@ -67,6 +67,14 @@ figure {
   border: 1px solid var(--line);
   background: var(--panel);
 }
+figure.preview-off {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(100%);
+  border: 0;
+}
 canvas { display: block; width: 100%; height: auto; }
 figcaption {
   margin: 0;

@@ -75,7 +75,11 @@ public final class NoutActivity extends Activity {
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler();
     private final Runnable refresh = this::refreshStatus;
-    private final ExecutorService captureWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService captureWorker = Executors.newSingleThreadExecutor(task ->
+            new Thread(() -> {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE);
+                task.run();
+            }, "NOUT capture encoder"));
     private final Runnable captureTick = this::captureFrame;
     private NoutCapture capture;
     private Bitmap captureBitmap;
@@ -293,24 +297,50 @@ public final class NoutActivity extends Activity {
     private void captureFrame() {
         NoutCapture session = capture;
         if (session == null || !started) return;
-        ui.postDelayed(captureTick, 100);
+        int profile = session.videoProfile();
+        if (encodingFrame) {
+            ui.postDelayed(captureTick, 16);
+            return;
+        }
+        ui.postDelayed(captureTick, profile == NoutCapture.RECORD ? 100 : 125);
+        if (profile == NoutCapture.AUDIO_ONLY) {
+            captureBitmap = null;
+            return;
+        }
         View view = captureRoot;
-        if (!session.viewing() || encodingFrame || view.getWidth() == 0 || view.getHeight() == 0) return;
-        int width = Math.min(960, view.getWidth());
-        int height = Math.max(1, (int) ((long) view.getHeight() * width / view.getWidth()));
+        int sourceWidth = view.getWidth(), sourceHeight = view.getHeight();
+        if (sourceWidth < 2 || sourceHeight < 2) return;
+        int limitWidth = profile == NoutCapture.RECORD ? 2560 : 1600;
+        int limitHeight = profile == NoutCapture.RECORD ? 1600 : 1000;
+        float scale = Math.min(1, Math.min(limitWidth / (float) sourceWidth, limitHeight / (float) sourceHeight));
+        // H.264 uses even dimensions. Preserve the native frame when it fits.
+        int width = Math.max(2, (int) (sourceWidth * scale) & ~1);
+        int height = Math.max(2, (int) (sourceHeight * scale) & ~1);
         if (captureBitmap == null || captureBitmap.getWidth() != width || captureBitmap.getHeight() != height) {
             captureBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         }
-        Bitmap drawn = captureBitmap;
-        Canvas canvas = new Canvas(drawn);
-        canvas.scale(width / (float) view.getWidth(), height / (float) view.getHeight());
-        view.draw(canvas);
+        Bitmap frame = captureBitmap;
         long time = SystemClock.elapsedRealtime();
         encodingFrame = true;
+        drawCapture(view, session, frame, profile, time);
+    }
+
+    private void drawCapture(View view, NoutCapture session, Bitmap frame, int profile, long time) {
+        Canvas canvas = new Canvas(frame);
+        canvas.scale(frame.getWidth() / (float) view.getWidth(), frame.getHeight() / (float) view.getHeight());
+        view.draw(canvas);
+        encodeCapture(session, frame, profile, time);
+    }
+
+    private void encodeCapture(NoutCapture session, Bitmap frame, int profile, long time) {
         captureWorker.execute(() -> {
             try {
-                ByteArrayOutputStream jpeg = new ByteArrayOutputStream(24 * 1024);
-                if (drawn.compress(Bitmap.CompressFormat.JPEG, 77, jpeg)) session.video(jpeg.toByteArray(), time);
+                if (session.videoProfile() != profile) return;
+                ByteArrayOutputStream jpeg = new ByteArrayOutputStream(profile == NoutCapture.RECORD ? 160_000 : 64_000);
+                int quality = profile == NoutCapture.RECORD ? 93 : 92;
+                if (frame.compress(Bitmap.CompressFormat.JPEG, quality, jpeg)) {
+                    session.video(jpeg.toByteArray(), time, profile);
+                }
             } finally {
                 encodingFrame = false;
             }

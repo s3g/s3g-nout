@@ -33,6 +33,7 @@ import java.util.function.Consumer;
 /** Opt-in, loopback-only capture. ADB supplies the wired transport to the browser. */
 final class NoutCapture implements AutoCloseable {
     static final int PORT = 37353;
+    static final int AUDIO_ONLY = 0, PREVIEW = 1, RECORD = 2;
     private static final int QUEUE = 64;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -45,7 +46,12 @@ final class NoutCapture implements AutoCloseable {
     private static final class Frame {
         final byte[] jpeg;
         final long time;
-        Frame(byte[] jpeg, long time) { this.jpeg = jpeg; this.time = time; }
+        final int profile;
+        Frame(byte[] jpeg, long time, int profile) {
+            this.jpeg = jpeg;
+            this.time = time;
+            this.profile = profile;
+        }
     }
 
     private final ServerSocket server;
@@ -64,6 +70,7 @@ final class NoutCapture implements AutoCloseable {
     private volatile long produced, consumed;
     private volatile int drops;
     private volatile Frame frame;
+    private volatile int videoProfile;
 
     NoutCapture(AssetManager assets, BooleanSupplier playing, Consumer<Boolean> transport) throws IOException {
         this.playing = playing;
@@ -82,10 +89,17 @@ final class NoutCapture implements AutoCloseable {
         new Thread(this::accept, "NOUT capture listener").start();
     }
 
-    boolean viewing() { return viewer != null && !closed; }
+    int videoProfile() { return viewer == null || closed ? AUDIO_ONLY : videoProfile; }
 
-    void video(byte[] jpeg, long time) {
-        if (viewing()) frame = new Frame(jpeg, time);
+    void video(byte[] jpeg, long time, int profile) {
+        if (profile != AUDIO_ONLY && videoProfile() == profile) frame = new Frame(jpeg, time, profile);
+    }
+
+    private synchronized boolean selectVideo(int profile) {
+        if (viewer == null || closed) return false;
+        videoProfile = profile;
+        frame = null;
+        return true;
     }
 
     // Producer on NOUT's audio thread. Congested or disconnected clients can never wait on it.
@@ -151,6 +165,13 @@ final class NoutCapture implements AutoCloseable {
             } else if (request[0].equals("POST") && path.equals("/pair") && origin != null) {
                 if (pair(headers.get("x-nout-code"))) respond(out, "200 OK", token, "text/plain");
                 else respond(out, "403 Forbidden", "Check the pairing code shown in NOUT.", "text/plain");
+            } else if (request[0].equals("POST") && path.equals("/video") && origin != null && authorized(headers)) {
+                String mode = headers.getOrDefault("x-nout-video", "");
+                if (!mode.equals("0") && !mode.equals("1") && !mode.equals("2")) {
+                    respond(out, "400 Bad Request", "", "text/plain");
+                } else if (selectVideo(mode.charAt(0) - '0')) {
+                    respond(out, "200 OK", "", "text/plain");
+                } else respond(out, "409 Conflict", "", "text/plain");
             } else if (request[0].equals("POST") && path.equals("/transport") && origin != null && authorized(headers)) {
                 String action = headers.getOrDefault("x-nout-play", "");
                 if (!action.equals("0") && !action.equals("1")) respond(out, "400 Bad Request", "", "text/plain");
@@ -185,6 +206,7 @@ final class NoutCapture implements AutoCloseable {
         consumed = produced;
         drops = 0;
         frame = null;
+        videoProfile = AUDIO_ONLY;
         viewer = client;
         return true;
     }
@@ -217,8 +239,8 @@ final class NoutCapture implements AutoCloseable {
                     sentData = true;
                 }
                 Frame latest = frame;
-                if (latest != null && sent != latest) {
-                    packet(out, 'V', 0, latest.time, latest.jpeg);
+                if (latest != null && sent != latest && latest.profile == videoProfile) {
+                    packet(out, 'V', latest.profile, latest.time, latest.jpeg);
                     sent = latest;
                     sentData = true;
                 }
@@ -236,6 +258,7 @@ final class NoutCapture implements AutoCloseable {
             synchronized (this) {
                 viewer = null;
                 frame = null;
+                videoProfile = AUDIO_ONLY;
             }
         }
     }

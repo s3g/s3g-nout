@@ -2,12 +2,16 @@
 
 const ui = Object.fromEntries(
   ["pair", "code", "controls", "status", "transport", "monitor", "video", "wav",
-    "stop", "disconnect", "meters", "screen", "empty"].map(id => [id, document.getElementById(id)])
+    "stop", "disconnect", "meters", "screen", "empty", "preview", "preview-pane"].map(id => [id, document.getElementById(id)])
 );
 const picture = ui.screen.getContext("2d", { alpha: false });
 const VIDEO_FPS = 10;
 const HEADER_SIZE = 17;
-const MAX_PACKET = 1_000_000;
+const MAX_PACKET = 6_000_000;
+const AUDIO_ONLY = 0;
+const PREVIEW = 1;
+const FULL_VIDEO = 2;
+const MP4_FORMAT = supportedMp4();
 const LEAD = .14;
 let link = null;
 let audio = null;
@@ -26,6 +30,7 @@ let lastDrawn = -1;
 let pending = [];
 let pendingRate = 0;
 let pendingTime = 0;
+let waitingVideo = null;
 let recorder = null;
 let wav = null;
 let tabletDrops = 0;
@@ -37,18 +42,60 @@ function status(message) {
 }
 
 function buttons() {
-  const recording = Boolean(recorder || wav);
+  const recording = Boolean(waitingVideo || recorder || wav);
   ui.transport.disabled = !link || pressedTransport;
   ui.transport.textContent = running ? "Pause NOUT" : "Play NOUT";
-  ui.video.disabled = !link || !seenPicture || recording || !videoFormat();
+  ui.video.disabled = !link || recording || !MP4_FORMAT;
   ui.wav.disabled = !link || !rate || recording;
   ui.stop.disabled = !recording;
 }
 
-function videoFormat() {
+function supportedMp4() {
   if (!window.MediaRecorder || !ui.screen.captureStream) return "";
-  const formats = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"];
-  return formats.find(type => MediaRecorder.isTypeSupported(type)) || "";
+  return [
+    "video/mp4;codecs=avc1.640033,mp4a.40.2",
+    "video/mp4;codecs=avc1,mp4a.40.2"
+  ].find(type => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function videoMode() {
+  if (!link) return AUDIO_ONLY;
+  if (waitingVideo || recorder) return FULL_VIDEO;
+  return ui.preview.checked ? PREVIEW : AUDIO_ONLY;
+}
+
+function showPreview() {
+  const visible = Boolean(link && ui.preview.checked);
+  ui["preview-pane"].classList.toggle("preview-off", !visible);
+  ui["preview-pane"].setAttribute("aria-hidden", String(!visible));
+  updateMeters();
+}
+
+function requestVideoMode() {
+  const session = link;
+  if (!session) return;
+  session.videoQueue = session.videoQueue.then(async () => {
+    if (link !== session) return;
+    const profile = videoMode();
+    if (profile === session.videoProfile) return;
+    const response = await fetch("/video", { method: "POST", signal: session.controller.signal,
+      headers: { "X-Nout-Token": session.token, "X-Nout-Video": String(profile) } });
+    if (!response.ok) throw new Error("Could not change NOUT screen capture.");
+    session.videoProfile = profile;
+  }).catch(error => {
+    if (link !== session) return;
+    cancelVideoStart();
+    status(error.message);
+  });
+}
+
+function updateMeters() {
+  const dimensions = ui.screen.width + " × " + ui.screen.height;
+  ui.meters.textContent = [
+    rate ? rate.toLocaleString() + " Hz · Stereo PCM" : "Waiting for NOUT audio",
+    recorder ? dimensions + " MP4" : ui.preview.checked && seenPicture ? dimensions : "",
+    tabletDrops ? "Dropped audio blocks " + tabletDrops : ""
+  ].filter(Boolean).join("  ·  ");
 }
 
 function browserTime(tabletTime) {
@@ -140,9 +187,13 @@ async function paintLatest() {
       const frame = latestVideo;
       latestVideo = null;
       const image = await createImageBitmap(new Blob([frame.bytes], { type: "image/jpeg" }));
+      if (link !== session || frame.profile !== videoMode()) {
+        image.close();
+        continue;
+      }
       const delay = Math.min(160, Math.max(0, (browserTime(frame.time) - audio.currentTime) * 1000));
       if (delay > 5) await new Promise(resolve => setTimeout(resolve, delay));
-      if (link === session && frame.time > lastDrawn) {
+      if (link === session && frame.profile === videoMode() && frame.time > lastDrawn) {
         // Hold the recorded canvas size if the tablet view changes during a take.
         if (!recorder && (ui.screen.width !== image.width || ui.screen.height !== image.height)) {
           ui.screen.width = image.width;
@@ -153,7 +204,13 @@ async function paintLatest() {
         picture.clearRect(0, 0, ui.screen.width, ui.screen.height);
         picture.drawImage(image, (ui.screen.width - w) / 2, (ui.screen.height - h) / 2, w, h);
         lastDrawn = frame.time;
-        if (!seenPicture) { seenPicture = true; ui.empty.hidden = true; buttons(); }
+        if (!seenPicture) {
+          seenPicture = true;
+          ui.empty.hidden = true;
+          updateMeters();
+        }
+        if (waitingVideo && frame.profile === FULL_VIDEO) beginVideo();
+        if (recorder && recorder.videoTrack.requestFrame) recorder.videoTrack.requestFrame();
       }
       image.close();
     }
@@ -167,8 +224,8 @@ async function paintLatest() {
 
 function packet(type, aux, time, body) {
   if (type === 65) audioBlock(body, aux, time);
-  else if (type === 86) {
-    latestVideo = { bytes: body, time };
+  else if (type === 86 && aux === videoMode()) {
+    latestVideo = { bytes: body, time, profile: aux };
     void paintLatest();
   } else if (type === 83) {
     const wasPlaying = running;
@@ -176,37 +233,46 @@ function packet(type, aux, time, body) {
     if (wasPlaying && !running) flushAudio();
     tabletDrops = Number(new TextDecoder().decode(body)) || 0;
     buttons();
-    ui.meters.textContent = [
-      rate ? rate.toLocaleString() + " Hz · Stereo PCM" : "Waiting for NOUT audio",
-      seenPicture ? ui.screen.width + " × " + ui.screen.height : "",
-      tabletDrops ? "Dropped audio blocks " + tabletDrops : ""
-    ].filter(Boolean).join("  ·  ");
+    updateMeters();
   }
 }
 
 async function readStream(session, response) {
   const reader = response.body.getReader();
-  let incomplete = new Uint8Array(0);
+  const header = new Uint8Array(HEADER_SIZE);
+  const fields = new DataView(header.buffer);
+  let headerBytes = 0;
+  let body = null;
+  let bodyBytes = 0;
   try {
     for (;;) {
       const chunk = await reader.read();
-      if (chunk.done) break;
-      if (link !== session) return;
-      const data = new Uint8Array(incomplete.length + chunk.value.length);
-      data.set(incomplete);
-      data.set(chunk.value, incomplete.length);
-      const head = new DataView(data.buffer);
+      if (chunk.done || link !== session) break;
+      const data = chunk.value;
       let offset = 0;
-      while (offset + HEADER_SIZE <= data.length) {
-        const length = head.getUint32(offset + 1);
-        if (length > MAX_PACKET) throw new Error("Invalid capture packet");
-        const end = offset + HEADER_SIZE + length;
-        if (end > data.length) break;
-        const time = Number(head.getBigUint64(offset + 9));
-        packet(data[offset], head.getUint32(offset + 5), time, data.slice(offset + HEADER_SIZE, end));
-        offset = end;
+      while (offset < data.length) {
+        if (!body) {
+          const count = Math.min(HEADER_SIZE - headerBytes, data.length - offset);
+          header.set(data.subarray(offset, offset + count), headerBytes);
+          headerBytes += count;
+          offset += count;
+          if (headerBytes < HEADER_SIZE) continue;
+
+          const length = fields.getUint32(1);
+          if (length > MAX_PACKET) throw new Error("Invalid capture packet");
+          body = new Uint8Array(length);
+          bodyBytes = 0;
+        }
+        const count = Math.min(body.length - bodyBytes, data.length - offset);
+        body.set(data.subarray(offset, offset + count), bodyBytes);
+        bodyBytes += count;
+        offset += count;
+        if (bodyBytes === body.length) {
+          packet(header[0], fields.getUint32(5), Number(fields.getBigUint64(9)), body);
+          body = null;
+          headerBytes = 0;
+        }
       }
-      incomplete = data.slice(offset);
     }
   } finally {
     reader.releaseLock();
@@ -230,7 +296,8 @@ function disconnect(message) {
   seenPicture = running = pressedTransport = false;
   latestVideo = null;
   lastDrawn = -1;
-  rate = 0;
+  rate = tabletDrops = 0;
+  showPreview();
   ui.empty.hidden = false;
   picture.clearRect(0, 0, ui.screen.width, ui.screen.height);
   ui.pair.hidden = false;
@@ -243,14 +310,15 @@ function disconnect(message) {
 async function connect(event) {
   event.preventDefault();
   if (link) return;
-  const session = { controller: new AbortController(), token: "" };
+  const session = { controller: new AbortController(), token: "",
+    videoProfile: AUDIO_ONLY, videoQueue: Promise.resolve() };
   link = session;
   ui.code.disabled = true;
   ui.pair.querySelector("button").disabled = true;
   status("Connecting");
   try {
     const AudioEngine = window.AudioContext || window.webkitAudioContext;
-    audio = new AudioEngine({ latencyHint: "interactive" });
+    audio = new AudioEngine({ latencyHint: "interactive", sampleRate: 48000 });
     monitor = audio.createGain();
     monitor.gain.value = ui.monitor.checked ? 1 : 0;
     monitor.connect(audio.destination);
@@ -265,8 +333,10 @@ async function connect(event) {
     if (!source.ok) throw new Error(await source.text() || "Capture stream unavailable");
     ui.pair.hidden = true;
     ui.controls.hidden = false;
+    showPreview();
     status("Connected over USB");
     buttons();
+    requestVideoMode();
     await readStream(session, source);
     if (link === session) disconnect("USB capture ended");
   } catch (error) {
@@ -302,39 +372,68 @@ function download(payload, extension) {
 }
 
 function startVideo() {
-  const type = videoFormat();
-  if (!link || !seenPicture || !type || recorder || wav) return;
-  const screen = ui.screen.captureStream(VIDEO_FPS);
-  const videoTrack = screen.getVideoTracks()[0];
-  const track = output.stream.getAudioTracks()[0];
+  if (!link || !MP4_FORMAT || waitingVideo || recorder || wav) return;
+  waitingVideo = setTimeout(() => {
+    cancelVideoStart();
+    requestVideoMode();
+    status("Timed out waiting for the full-resolution NOUT screen.");
+  }, 10_000);
+  status("Preparing full-resolution recording");
+  buttons();
+  requestVideoMode();
+}
+
+function cancelVideoStart() {
+  if (!waitingVideo) return;
+  clearTimeout(waitingVideo);
+  waitingVideo = null;
+  buttons();
+}
+
+function beginVideo() {
+  cancelVideoStart();
+  let videoTrack;
   try {
+    const screen = ui.screen.captureStream(VIDEO_FPS);
+    [videoTrack] = screen.getVideoTracks();
+    const track = output.stream.getAudioTracks()[0];
     const media = new MediaRecorder(new MediaStream([videoTrack, track]), {
-      mimeType: type, videoBitsPerSecond: 2_800_000, audioBitsPerSecond: 160_000
+      mimeType: MP4_FORMAT, videoBitsPerSecond: 14_000_000, audioBitsPerSecond: 192_000
     });
-    const take = { media, audio, chunks: [], closeOnStop: false };
+    const take = { media, videoTrack, session: link, audio, chunks: [], closeOnStop: false, failed: false };
     media.ondataavailable = event => { if (event.data.size) take.chunks.push(event.data); };
     media.onstop = () => {
       videoTrack.stop();
-      const mime = media.mimeType || type;
-      if (take.chunks.length) download(new Blob(take.chunks, { type: mime }), mime.includes("mp4") ? "mp4" : "webm");
+      const mime = media.mimeType || MP4_FORMAT;
+      const saved = !take.failed && take.chunks.length && mime.startsWith("video/mp4");
+      if (saved) download(new Blob(take.chunks, { type: mime }), "mp4");
       if (recorder === take) recorder = null;
       if (take.closeOnStop && take.audio.state !== "closed") void take.audio.close();
-      if (link) status("Screen and audio saved");
+      if (link === take.session) {
+        requestVideoMode();
+        status(saved ? "MP4 with stereo audio saved" : "The browser could not save this MP4.");
+        updateMeters();
+      }
       buttons();
     };
-    media.onerror = () => { status("The browser could not continue recording."); };
+    media.onerror = () => {
+      take.failed = true;
+      status("The browser could not continue recording MP4.");
+    };
     media.start(1000);
     recorder = take;
-    status("Recording screen and audio");
+    status("Recording " + ui.screen.width + " × " + ui.screen.height + " MP4");
     buttons();
+    updateMeters();
   } catch (error) {
-    videoTrack.stop();
-    status(error.message || "Screen recording could not start");
+    if (videoTrack) videoTrack.stop();
+    requestVideoMode();
+    status(error.message || "MP4 recording could not start");
   }
 }
 
 function startWav() {
-  if (!link || !rate || recorder || wav) return;
+  if (!link || !rate || waitingVideo || recorder || wav) return;
   wav = { rate, bytes: 0, blocks: [] };
   status("Recording stereo WAV");
   buttons();
@@ -365,7 +464,11 @@ function finishWav() {
 }
 
 function stopRecording() {
-  if (recorder && recorder.media.state !== "inactive") recorder.media.stop();
+  if (waitingVideo) {
+    cancelVideoStart();
+    requestVideoMode();
+    if (link) status("MP4 recording canceled");
+  } else if (recorder && recorder.media.state !== "inactive") recorder.media.stop();
   else if (wav) finishWav();
 }
 
@@ -374,6 +477,11 @@ ui.transport.addEventListener("click", transport);
 ui.monitor.addEventListener("change", () => {
   if (monitor) monitor.gain.setTargetAtTime(ui.monitor.checked ? 1 : 0, audio.currentTime, .01);
 });
+ui.preview.addEventListener("change", () => {
+  showPreview();
+  requestVideoMode();
+});
+if (!MP4_FORMAT) ui.video.title = "MP4 recording requires a browser with H.264 and AAC encoding.";
 ui.video.addEventListener("click", startVideo);
 ui.wav.addEventListener("click", startWav);
 ui.stop.addEventListener("click", stopRecording);

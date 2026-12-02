@@ -24,9 +24,10 @@
       <div>
         <button type="button" id="transport" disabled>Play NOUT</button>
         <label class="toggle"><input type="checkbox" id="monitor"> Monitor on computer</label>
+        <label class="toggle"><input type="checkbox" id="preview"> Show screen preview</label>
       </div>
       <div>
-        <button type="button" id="video" disabled>Record screen + audio</button>
+        <button type="button" id="video" disabled>Record MP4 + audio</button>
         <button type="button" id="wav" disabled>Record WAV</button>
         <button type="button" id="stop" disabled>Stop recording</button>
         <button type="button" id="disconnect">Disconnect</button>
@@ -34,9 +35,9 @@
       <p id="meters" aria-hidden="true">Waiting for NOUT</p>
     </section>
 
-    <figure aria-label="Live NOUT screen">
-      <canvas id="screen" width="960" height="600" aria-label="Live NOUT screen"></canvas>
-      <figcaption id="empty">Enable USB capture in NOUT, then enter the code shown on the tablet.</figcaption>
+    <figure id="preview-pane" class="preview-off" aria-hidden="true" aria-label="Live NOUT screen">
+      <canvas id="screen" aria-label="Live NOUT screen"></canvas>
+      <figcaption id="empty">Waiting for screen frames</figcaption>
     </figure>
   </main>
 </body>
