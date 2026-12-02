@@ -4,8 +4,8 @@ set -euo pipefail
 APP_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 BUILD_DIR="$APP_DIR/build"
 APK_NAME=s3g-nout.apk
-VERSION_CODE=9
-VERSION_NAME=0.9
+VERSION_CODE=10
+VERSION_NAME=0.10
 MIN_SDK=26
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -41,7 +41,9 @@ fi
 mkdir -p "$BUILD_DIR"
 STAGING=$(mktemp -d "$BUILD_DIR/staging.XXXXXXXX")
 trap 'rm -r -- "$STAGING"' EXIT
-mkdir -p "$STAGING/classes" "$STAGING/dex"
+mkdir -p "$STAGING/classes" "$STAGING/dex" "$STAGING/assets/capture"
+cp "$APP_DIR/licenses/"*.txt "$STAGING/assets/"
+cp "$APP_DIR/web/index.html" "$APP_DIR/web/style.css" "$APP_DIR/web/capture.js" "$STAGING/assets/capture/"
 
 javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" \
     -d "$STAGING/classes" "$APP_DIR/src/com/s3g/nout/"*.java
@@ -49,7 +51,7 @@ jar cf "$STAGING/classes.jar" -C "$STAGING/classes" .
 "$BUILD_TOOLS/d8" --min-api "$MIN_SDK" --lib "$ANDROID_JAR" \
     --output "$STAGING/dex" "$STAGING/classes.jar"
 "$BUILD_TOOLS/aapt2" link --manifest "$APP_DIR/AndroidManifest.xml" \
-    -A "$APP_DIR/licenses" -I "$ANDROID_JAR" --min-sdk-version "$MIN_SDK" \
+    -A "$STAGING/assets" -I "$ANDROID_JAR" --min-sdk-version "$MIN_SDK" \
     --target-sdk-version 34 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
     -o "$STAGING/with-dex.apk"
 zip -q -j "$STAGING/with-dex.apk" "$STAGING/dex/classes.dex"

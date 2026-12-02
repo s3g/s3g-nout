@@ -7,6 +7,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
@@ -30,6 +32,7 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONException;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -72,6 +75,16 @@ public final class NoutActivity extends Activity {
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler();
     private final Runnable refresh = this::refreshStatus;
+    private final ExecutorService captureWorker = Executors.newSingleThreadExecutor();
+    private final Runnable captureTick = this::captureFrame;
+    private NoutCapture capture;
+    private Bitmap captureBitmap;
+    private View captureRoot;
+    private Button captureButton;
+    private AlertDialog captureDialog;
+    private int captureRequest;
+    private boolean captureStarting;
+    private volatile boolean encodingFrame;
     NoutAudio audio;
     int selectedHead, selectedSource, dragMode;
     private int pendingSlot, pendingImportRequest;
@@ -131,6 +144,7 @@ public final class NoutActivity extends Activity {
     @Override protected void onStop() {
         started = false;
         ui.removeCallbacks(refresh);
+        stopCapture();
         deck.cancel();
         stopPlayback();
         stopPreview();
@@ -141,6 +155,7 @@ public final class NoutActivity extends Activity {
     @Override protected void onDestroy() {
         audio.close();
         files.shutdown();
+        captureWorker.shutdown();
         super.onDestroy();
     }
 
@@ -165,7 +180,8 @@ public final class NoutActivity extends Activity {
         header.addView(projectTitle, new LinearLayout.LayoutParams(0, -1, 1));
         libraryButton = button("Library", this::showLibrary);
         projectsButton = button("Projects", browser::projects);
-        for (Button action : new Button[]{libraryButton, projectsButton}) {
+        captureButton = button(capture == null ? "Capture" : "Capture on", this::showCapture);
+        for (Button action : new Button[]{libraryButton, projectsButton, captureButton}) {
             LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(dp(88), dp(44));
             cell.rightMargin = dp(5);
             header.addView(action, cell);
@@ -193,8 +209,112 @@ public final class NoutActivity extends Activity {
         status.setSingleLine();
         status.setEllipsize(TextUtils.TruncateAt.END);
         root.addView(status, new LinearLayout.LayoutParams(-1, dp(30)));
+        captureRoot = root;
         setContentView(root);
         updateButtons();
+    }
+
+    private void showCapture() {
+        if (capture != null) {
+            showCaptureCode();
+            return;
+        }
+        if (captureStarting) return;
+        new AlertDialog.Builder(this).setTitle("USB capture")
+                .setMessage("Share the NOUT screen and stereo mix with the computer connected by USB. The browser requires the code shown here while sharing is on.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Enable", (dialog, which) -> startCapture())
+                .show();
+    }
+
+    private void startCapture() {
+        int request = ++captureRequest;
+        captureStarting = true;
+        captureButton.setEnabled(false);
+        captureWorker.execute(() -> {
+            try {
+                NoutCapture server = new NoutCapture(getAssets(), () -> audio.playing,
+                        enabled -> ui.post(() -> {
+                            if (request == captureRequest && capture != null && play.isEnabled()
+                                    && enabled != audio.playing) play.performClick();
+                        }));
+                ui.post(() -> {
+                    if (!started || isDestroyed() || request != captureRequest) {
+                        server.close();
+                        return;
+                    }
+                    capture = server;
+                    audio.capture = server;
+                    captureStarting = false;
+                    captureButton.setEnabled(true);
+                    captureButton.setText("Capture on");
+                    ui.post(captureTick);
+                    showCaptureCode();
+                });
+            } catch (IOException failure) {
+                ui.post(() -> {
+                    if (request != captureRequest || isDestroyed()) return;
+                    captureStarting = false;
+                    captureButton.setEnabled(true);
+                    notice("USB capture could not start: " + failure.getMessage());
+                });
+            }
+        });
+    }
+
+    private void showCaptureCode() {
+        captureDialog = new AlertDialog.Builder(this).setTitle("USB capture on")
+                .setMessage("Pairing code " + capture.code + "\n\nOpen the USB capture page on your computer and enter this code.")
+                .setNeutralButton("Stop sharing", (dialog, which) -> stopCapture())
+                .setPositiveButton("Done", null)
+                .show();
+    }
+
+    private void stopCapture() {
+        captureRequest++;
+        captureStarting = false;
+        ui.removeCallbacks(captureTick);
+        if (captureDialog != null) {
+            captureDialog.dismiss();
+            captureDialog = null;
+        }
+        audio.capture = null;
+        if (capture != null) {
+            capture.close();
+            capture = null;
+        }
+        captureBitmap = null;
+        if (captureButton != null) {
+            captureButton.setEnabled(true);
+            captureButton.setText("Capture");
+        }
+    }
+
+    private void captureFrame() {
+        NoutCapture session = capture;
+        if (session == null || !started) return;
+        ui.postDelayed(captureTick, 100);
+        View view = captureRoot;
+        if (!session.viewing() || encodingFrame || view.getWidth() == 0 || view.getHeight() == 0) return;
+        int width = Math.min(960, view.getWidth());
+        int height = Math.max(1, (int) ((long) view.getHeight() * width / view.getWidth()));
+        if (captureBitmap == null || captureBitmap.getWidth() != width || captureBitmap.getHeight() != height) {
+            captureBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        }
+        Bitmap drawn = captureBitmap;
+        Canvas canvas = new Canvas(drawn);
+        canvas.scale(width / (float) view.getWidth(), height / (float) view.getHeight());
+        view.draw(canvas);
+        long time = SystemClock.elapsedRealtime();
+        encodingFrame = true;
+        captureWorker.execute(() -> {
+            try {
+                ByteArrayOutputStream jpeg = new ByteArrayOutputStream(24 * 1024);
+                if (drawn.compress(Bitmap.CompressFormat.JPEG, 77, jpeg)) session.video(jpeg.toByteArray(), time);
+            } finally {
+                encodingFrame = false;
+            }
+        });
     }
 
     private LinearLayout buildDeckControls() {

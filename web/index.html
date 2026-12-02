@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NOUT USB Capture</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/capture.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>NOUT <span>USB Capture</span></h1>
+      <p id="status" role="status">Waiting to pair</p>
+    </header>
+
+    <form id="pair">
+      <label for="code">Pairing code</label>
+      <input id="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off">
+      <button type="submit">Connect</button>
+    </form>
+
+    <section id="controls" hidden aria-label="Capture controls">
+      <div>
+        <button type="button" id="transport" disabled>Play NOUT</button>
+        <label class="toggle"><input type="checkbox" id="monitor"> Monitor on computer</label>
+      </div>
+      <div>
+        <button type="button" id="video" disabled>Record screen + audio</button>
+        <button type="button" id="wav" disabled>Record WAV</button>
+        <button type="button" id="stop" disabled>Stop recording</button>
+        <button type="button" id="disconnect">Disconnect</button>
+      </div>
+      <p id="meters" aria-hidden="true">Waiting for NOUT</p>
+    </section>
+
+    <figure aria-label="Live NOUT screen">
+      <canvas id="screen" width="960" height="600" aria-label="Live NOUT screen"></canvas>
+      <figcaption id="empty">Enable USB capture in NOUT, then enter the code shown on the tablet.</figcaption>
+    </figure>
+  </main>
+</body>
+</html>

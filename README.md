@@ -5,12 +5,12 @@ with four demo sources and four independently clocked stereo read heads.
 
 ## Install
 
-Download [NOUT 0.9](dist/s3g-nout-0.9.apk) and open it on the Android
+Download [NOUT 0.10](dist/s3g-nout-0.10.apk) and open it on the Android
 device, or install it over USB with ADB. The distributed APK is signed
 with the certificate used by the earlier `com.s3g.nout` builds.
 
 ```sh
-adb install --no-streaming -r dist/s3g-nout-0.9.apk
+adb install --no-streaming -r dist/s3g-nout-0.10.apk
 ```
 
 ## Build
@@ -106,6 +106,31 @@ needed. Keep the keystore private.
 - The footer reports the audio stream's rate, buffer size, and underruns
   during playback. NOUT increases the output buffer for heavier
   combinations of engines and shared effects.
+
+## USB browser capture
+
+Connect the tablet to the computer with a USB data cable. Enable USB
+debugging and authorize that computer if Android asks. In NOUT, tap
+**Capture**, then **Enable**. On the connected computer, run the launcher
+with Python 3 and ADB from Android SDK Platform Tools on PATH.
+
+```sh
+python3 scripts/usb-capture.py
+```
+
+Enter the eight-digit code shown on the tablet. A Chromium browser can
+monitor the stereo mix, control NOUT's Play/Pause, save the incoming
+PCM as a stereo WAV, or record the NOUT screen and stereo audio together.
+The browser video uses WebM in tested Chromium versions. The screen
+stream uses up to 960 pixels across at 10 frames per second.
+
+The connection stays on USB and uses the computer's loopback address.
+Capture reads NOUT's own view and final mix before the tablet's speaker
+volume. Use **Stop sharing** on the tablet to end the session. Leaving the
+app also stops sharing. Use `python3 scripts/usb-capture.py --close` to
+remove the computer's forwarding rule. The browser stream can be
+recorded as a file and imported into a DAW. A native DAW USB input
+requires a separate working USB Audio Class mode.
 
 ## SM-T700 and Audiohub 2×4
 
