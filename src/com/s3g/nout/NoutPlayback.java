@@ -1,0 +1,118 @@
+package com.s3g.nout;
+
+/** Bounded, allocation-free event readers for grains and scrub audition. */
+final class NoutPlayback {
+    enum Mode { LOOP, GRAINS, WAVESETS, FORMANT }
+
+    static final class Settings {
+        Mode mode = Mode.LOOP;
+        int size = 70, density = 20, spray = 5;
+        int pitch, spread, scatter, reverse;
+        boolean freeze;
+        int waveGroup = 3, waveRepeats = 2, waveStride = 1;
+        int waveAdvance, waveOrder, waveProcess, waveDepth, waveDetail;
+        int formantPitch, formantShift, formantTune, formantRough, formantSub;
+        int formantNote = 60, formantSmooth = 30;
+        boolean formantFreeze;
+
+        Settings() { }
+        Settings(Settings from) {
+            mode = from.mode;
+            size = from.size;
+            density = from.density;
+            spray = from.spray;
+            pitch = from.pitch;
+            spread = from.spread;
+            scatter = from.scatter;
+            reverse = from.reverse;
+            freeze = from.freeze;
+            waveGroup = from.waveGroup;
+            waveRepeats = from.waveRepeats;
+            waveStride = from.waveStride;
+            waveAdvance = from.waveAdvance;
+            waveOrder = from.waveOrder;
+            waveProcess = from.waveProcess;
+            waveDepth = from.waveDepth;
+            waveDetail = from.waveDetail;
+            formantPitch = from.formantPitch;
+            formantShift = from.formantShift;
+            formantTune = from.formantTune;
+            formantRough = from.formantRough;
+            formantSub = from.formantSub;
+            formantNote = from.formantNote;
+            formantSmooth = from.formantSmooth;
+            formantFreeze = from.formantFreeze;
+        }
+    }
+
+    private static final int WINDOW_SIZE = 512;
+    private static final float[] WINDOW = new float[WINDOW_SIZE];
+    static {
+        for (int i = 0; i < WINDOW_SIZE; i++) {
+            WINDOW[i] = (float) (.5 - .5 * Math.cos(2 * Math.PI * i / WINDOW_SIZE));
+        }
+    }
+
+    static final class Voice {
+        int inner, outer, age, length;
+        float innerGain, outerGain, windowScale, left, right;
+        double a, b, advanceA, advanceB;
+
+        float envelope() { return WINDOW[(int) (age * windowScale)]; }
+
+        boolean active() { return age < length; }
+    }
+
+    final Voice[] voices;
+    private int rng;
+    int remaining;
+    private int timingOffset;
+
+    NoutPlayback(int count, int seed) {
+        rng = seed;
+        voices = new Voice[count];
+        for (int index = 0; index < count; index++) voices[index] = new Voice();
+    }
+
+    void reset() {
+        cue();
+        for (Voice voice : voices) voice.length = 0;
+    }
+
+    void cue() {
+        remaining = timingOffset = 0;
+    }
+
+    float random() {
+        rng = rng * 1664525 + 1013904223;
+        return (rng >>> 8) / 16777216f;
+    }
+
+    int nextInterval(int interval, int scatter) {
+        // Jitter each onset around its own grid position to retain the mean rate.
+        int nextOffset = scatter == 0 ? 0 : Math.round((random() * 2 - 1) * interval * scatter * .0045f);
+        int result = interval + nextOffset - timingOffset;
+        timingOffset = nextOffset;
+        return result;
+    }
+
+    Voice launch(int inner, int outer, float aGain, float bGain, int length) {
+        Voice oldest = voices[0];
+        for (Voice voice : voices) {
+            if (!voice.active()) {
+                oldest = voice;
+                break;
+            }
+            if (voice.length - voice.age < oldest.length - oldest.age) oldest = voice;
+        }
+        oldest.length = length;
+        oldest.age = 0;
+        oldest.inner = inner;
+        oldest.outer = outer;
+        oldest.innerGain = aGain;
+        oldest.outerGain = bGain;
+        oldest.windowScale = (WINDOW_SIZE - 1f) / length;
+        oldest.left = oldest.right = 1f;
+        return oldest;
+    }
+}
