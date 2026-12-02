@@ -121,39 +121,28 @@ Recordings stay on the tablet. After pairing over USB, open **Tablet
 recordings** in the browser to download finished MP4 or WAV takes.
 Select **Refresh** to see takes saved while the list was open.
 
-## USB browser capture
+## USB audio and file transfer
 
-Connect the tablet to the computer with a USB data cable. Enable USB
-debugging and authorize that computer if Android asks. In NOUT, tap
-**Capture**, then **Enable**. On the connected computer, run the launcher
-with Python 3 and ADB from Android SDK Platform Tools on PATH.
+Connect the tablet with a USB data cable and enable USB debugging. In NOUT
+tap **Capture → Enable**. On the computer, run the launcher with Python 3
+and ADB from Android SDK Platform Tools on PATH.
 
 ```sh
 python3 scripts/usb-capture.py
 ```
 
-Enter the eight-digit code shown on the tablet. **Monitor on computer**
-plays NOUT's stereo mix over USB. The browser can also control NOUT's
-Play/Pause and save the incoming PCM with **Record WAV**.
+Enter the eight-digit code once. The browser remembers its pairing at the
+same address across reloads and cable reconnects while sharing is active.
+Use **Stop sharing** in NOUT to end the session. Closing the app also
+ends it. **Forget pairing** removes the saved pairing from the browser.
+Use `python3 scripts/usb-capture.py --close` to remove the ADB forward.
 
-**Show screen preview** is off by default. Turn it on for a live view
-up to 1600 × 1000. Choose a mode for **Record MP4 + audio**:
-
-- **Smooth motion** uses the tablet's hardware H.264 encoder at up to
-  1600 × 1000. The SM-T700 recorded about 16 fps in a test with Chrome.
-- **Full resolution** records up to 2560 × 1600. The SM-T700 recorded
-  about 4 fps in this mode. It also works without a hardware encoder.
-
-Both work with the preview off and export H.264 video with 48 kHz
-stereo AAC when you select **Stop recording**. Leave the preview off
-for audio monitoring or WAV recording without sending screen frames.
-
-The connection stays on USB and uses the computer's loopback address.
-Capture reads NOUT's own view and final mix before the tablet's speaker
-volume. Use **Stop sharing** on the tablet to end the session. Leaving the
-app also stops sharing. Use `python3 scripts/usb-capture.py --close` to
-remove the computer's forwarding rule. The browser stream can be
-recorded as a file and imported into a DAW.
+- **Monitor on computer** plays the stereo mix over USB while NOUT is
+  playing. Leave it off to use the page for transfers alone.
+- **Tablet recordings** downloads completed MP4 and WAV takes.
+- **Sample library** sends one or more WAV files to the tablet's Library.
+  Uploads accept the same mono and stereo WAV formats and duration limits
+  as the app's file picker. Load a new sample onto a ring from **Library**.
 
 ### Live input in Max on macOS
 

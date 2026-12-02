@@ -1,7 +1,6 @@
 package com.s3g.nout;
 
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -633,11 +632,9 @@ final class NoutPanels extends LinearLayout {
             value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             label.addView(value, new LayoutParams(0, -1, 1));
             page.addView(label, new LayoutParams(-1, owner.dp(22)));
-            slider = new SeekBar(owner);
+            slider = new NoutSlider(owner);
             slider.setContentDescription(description);
             slider.setMax(max - min);
-            slider.setProgressTintList(ColorStateList.valueOf(NoutActivity.ACTIVE));
-            slider.setThumbTintList(ColorStateList.valueOf(NoutActivity.ACTIVE));
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     if (!fromUser) return;

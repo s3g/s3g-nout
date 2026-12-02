@@ -3,52 +3,53 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NOUT USB Capture</title>
+  <title>NOUT USB</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/capture.js" defer></script>
 </head>
 <body>
   <main>
     <header>
-      <h1>NOUT <span>USB Capture</span></h1>
-      <p id="status" role="status">Waiting to pair</p>
+      <h1>NOUT <span>USB</span></h1>
+      <p id="connection" role="status">Waiting to pair</p>
+      <button id="forget" type="button" hidden>Forget pairing</button>
     </header>
 
     <form id="pair">
       <label for="code">Pairing code</label>
       <input id="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off">
-      <button type="submit">Connect</button>
+      <button type="submit">Pair</button>
     </form>
 
-    <section id="controls" hidden aria-label="Capture controls">
-      <div>
-        <button type="button" id="transport" disabled>Play NOUT</button>
+    <div id="controls" hidden>
+      <section class="monitor-panel" aria-label="Live USB audio">
         <label class="toggle"><input type="checkbox" id="monitor"> Monitor on computer</label>
-        <label class="toggle"><input type="checkbox" id="preview"> Show screen preview</label>
-      </div>
-      <div>
-        <select id="record-mode" aria-label="MP4 recording mode">
-          <option value="3">Smooth motion</option>
-          <option value="2">Full resolution</option>
-        </select>
-        <button type="button" id="video" disabled>Record MP4 + audio</button>
-        <button type="button" id="wav" disabled>Record WAV</button>
-        <button type="button" id="stop" disabled>Stop recording</button>
-        <button type="button" id="disconnect">Disconnect</button>
-      </div>
-      <p id="meters" aria-hidden="true">Waiting for NOUT</p>
-    </section>
+        <p id="audio-status" role="status"></p>
+      </section>
 
-    <details id="tablet-takes" hidden>
-      <summary>Tablet recordings</summary>
-      <button type="button" id="refresh-takes">Refresh</button>
-      <ul id="take-list"></ul>
-    </details>
+      <div class="transfers">
+        <section aria-labelledby="takes-title">
+          <div class="section-line">
+            <h2 id="takes-title">Tablet recordings</h2>
+            <button id="refresh-takes" type="button">Refresh</button>
+          </div>
+          <ul id="take-list"></ul>
+          <p id="download-status" class="feedback" role="status"></p>
+        </section>
 
-    <figure id="preview-pane" class="preview-off" aria-hidden="true" aria-label="Live NOUT screen">
-      <canvas id="screen" aria-label="Live NOUT screen"></canvas>
-      <figcaption id="empty">Waiting for screen frames</figcaption>
-    </figure>
+        <section aria-labelledby="library-title">
+          <h2 id="library-title">Sample library</h2>
+          <form id="upload">
+            <label for="samples">WAV samples</label>
+            <input id="samples" type="file" accept=".wav,audio/wav,audio/x-wav" multiple required>
+            <p class="hint">Mono or stereo WAV, up to 60 seconds per sample at 48 kHz.</p>
+            <button type="submit">Send to library</button>
+          </form>
+          <p id="upload-status" class="feedback" role="status"></p>
+          <ul id="upload-results"></ul>
+        </section>
+      </div>
+    </div>
   </main>
 </body>
 </html>

@@ -7,7 +7,7 @@
   --mint: #b1f4da;
   --ink: #edf5f3;
   --muted: #a4b4b5;
-  --rec: #f2af98;
+  --error: #f2af98;
   background: var(--back);
   color: var(--ink);
   font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace;
@@ -15,81 +15,65 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; padding: clamp(12px, 4vw, 40px); }
-main { max-width: 1120px; margin: 0 auto; }
+main { max-width: 960px; margin: auto; }
 header {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 20px;
+  align-items: center;
+  gap: 8px 18px;
   border-bottom: 1px solid var(--line);
   padding-bottom: 12px;
 }
-h1 { font-size: 21px; letter-spacing: .12em; margin: 0; font-weight: 500; }
-h1 span { color: var(--muted); font-size: 13px; letter-spacing: 0; }
-p { margin: 0; }
-#status, #meters, figcaption { color: var(--muted); }
-#status.recording { color: var(--rec); }
-form, #controls { padding: 13px 0; }
-form, section > div {
+h1, h2, p { margin: 0; }
+h1 { font-size: 21px; letter-spacing: .12em; font-weight: 500; }
+h1 span { font-size: 13px; letter-spacing: 0; }
+h2 { font-size: 15px; font-weight: 600; }
+h1 span, #connection, .hint, #audio-status, .feedback { color: var(--muted); }
+#forget { margin-left: auto; }
+#pair, .monitor-panel, .section-line {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
-section > div + div { margin-top: 7px; }
-section > p { margin-top: 9px; }
-input, button, select { font: inherit; }
-input#code {
-  width: 10ch;
-  border: 1px solid var(--line);
-  color: var(--ink);
+#pair, .monitor-panel { padding: 14px 0; }
+.transfers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.transfers section {
   background: var(--panel);
-  padding: 7px 9px;
+  border: 1px solid var(--line);
+  padding: 14px;
+  min-width: 0;
 }
-button, select {
-  min-height: 38px;
+.section-line { justify-content: space-between; }
+#upload { display: grid; justify-items: start; gap: 8px; margin-top: 10px; }
+input, button { font: inherit; }
+input[type="file"] { max-width: 100%; }
+input#code { width: 11ch; background: var(--panel); border: 1px solid var(--line); padding: 7px 9px; }
+button, ::file-selector-button {
+  min-height: 36px;
+  padding: 5px 10px;
+  font: inherit;
+  color: var(--ink);
   background: var(--key);
   border: 1px solid transparent;
-  padding: 5px 10px;
-  color: var(--ink);
   border-radius: 0;
 }
-select { border-color: var(--line); }
-button:enabled:hover { border-color: var(--mint); }
-button:disabled { opacity: .43; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+button:enabled:hover, ::file-selector-button:hover { border-color: var(--mint); }
+button:disabled { opacity: .45; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 form button { background: var(--mint); color: var(--back); }
-.toggle { display: flex; align-items: center; min-height: 38px; gap: 6px; padding: 0 8px; }
+.toggle { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .toggle input { accent-color: var(--mint); }
-#tablet-takes { padding: 0 0 12px; }
-#tablet-takes[open] summary { margin-bottom: 8px; }
-#take-list { list-style: none; margin: 8px 0 0; padding: 0; }
-#take-list li + li { margin-top: 6px; }
-figure {
-  position: relative;
-  margin: 0;
-  border: 1px solid var(--line);
-  background: var(--panel);
-}
-figure.preview-off {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(100%);
-  border: 0;
-}
-canvas { display: block; width: 100%; height: auto; }
-figcaption {
-  margin: 0;
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  padding: 16px;
-}
-@media (pointer: coarse) {
-  button, input#code, .toggle { min-height: 44px; }
+ul { list-style: none; margin: 10px 0 0; padding: 0; }
+li + li { margin-top: 6px; }
+li button { text-align: left; width: 100%; overflow-wrap: anywhere; }
+.feedback:not(:empty) { margin-top: 8px; }
+#upload-results li { overflow-wrap: anywhere; }
+#upload-results .error { color: var(--error); }
+@media (max-width: 640px) {
+  .transfers { grid-template-columns: 1fr; }
 }

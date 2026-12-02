@@ -13,12 +13,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -32,19 +35,19 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
-/** Opt-in, loopback-only capture. ADB supplies the wired transport to the browser. */
+/** Opt-in, loopback-only USB audio and file transfer over ADB. */
 final class NoutCapture implements AutoCloseable {
     static final int PORT = 37353;
-    static final int AUDIO_ONLY = 0, PREVIEW = 1, RECORD = 2, MOTION = 3;
     private static final Pattern TAKE_NAME = Pattern.compile("NOUT-[0-9]{8}-[0-9]{6}-[0-9]{3}\\.(mp4|wav)");
     private static final int QUEUE = 64;
+    private static final long MAX_WAV_BYTES = NoutWave.MAX_FRAMES * 8L + 1024 * 1024;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final class AudioBlock {
@@ -53,44 +56,15 @@ final class NoutCapture implements AutoCloseable {
         int rate;
     }
 
-    private static final class Frame {
-        final byte[] data;
-        final long time;
-        final int info;
-        Frame(byte[] data, long time, int info) {
-            this.data = data;
-            this.time = time;
-            this.info = info;
-        }
-    }
-
-    static final class MotionStream {
-        final ArrayBlockingQueue<Frame> frames = new ArrayBlockingQueue<>(24);
-        volatile String error;
-        private boolean needsKeyframe = true;
-
-        void add(byte[] data, long time, boolean keyframe) {
-            if (needsKeyframe && !keyframe) return;
-            Frame frame = new Frame(data, time, keyframe ? 1 : 0);
-            if (frames.offer(frame)) {
-                needsKeyframe = false;
-            } else {
-                // A dropped interframe invalidates its dependents until the next keyframe.
-                frames.clear();
-                needsKeyframe = !keyframe;
-                if (keyframe) frames.offer(frame);
-            }
-        }
-    }
-
-    private final File recordings;
+    private final File recordings, cache;
+    private final NoutStore store;
+    private final Semaphore upload = new Semaphore(1);
     private final ServerSocket server;
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 15, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(4), task -> new Thread(task, "NOUT capture client"));
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final byte[] page, style, app;
     private final BooleanSupplier playing;
-    private final Consumer<Boolean> transport;
     private final AudioBlock[] audio = new AudioBlock[QUEUE];
     private final String token = UUID.randomUUID().toString();
     final String code = String.format(Locale.ROOT, "%08d", RANDOM.nextInt(100_000_000));
@@ -99,17 +73,15 @@ final class NoutCapture implements AutoCloseable {
     private volatile boolean closed;
     private volatile long produced, consumed;
     private volatile int drops;
-    private volatile Frame frame;
-    private volatile int videoProfile;
-    volatile MotionStream motion;
 
     static File recordingFolder(File files) { return new File(files, "recordings"); }
 
-    NoutCapture(AssetManager assets, File recordings, BooleanSupplier playing,
-                Consumer<Boolean> transport) throws IOException {
+    NoutCapture(AssetManager assets, File recordings, File cache,
+                NoutStore store, BooleanSupplier playing) throws IOException {
         this.recordings = recordings;
+        this.cache = cache;
+        this.store = store;
         this.playing = playing;
-        this.transport = transport;
         page = asset(assets, "capture/index.html");
         style = asset(assets, "capture/style.css");
         app = asset(assets, "capture/capture.js");
@@ -122,20 +94,6 @@ final class NoutCapture implements AutoCloseable {
             throw failure;
         }
         new Thread(this::accept, "NOUT capture listener").start();
-    }
-
-    int videoProfile() { return viewer == null || closed ? AUDIO_ONLY : videoProfile; }
-
-    void video(byte[] jpeg, long time, int profile) {
-        if (profile != AUDIO_ONLY && videoProfile() == profile) frame = new Frame(jpeg, time, profile);
-    }
-
-    private synchronized boolean selectVideo(int profile) {
-        if (viewer == null || closed) return false;
-        motion = profile == MOTION ? new MotionStream() : null;
-        videoProfile = profile;
-        frame = null;
-        return true;
     }
 
     // Producer on NOUT's audio thread. Congested or disconnected clients can never wait on it.
@@ -196,31 +154,21 @@ final class NoutCapture implements AutoCloseable {
                 if (path.equals("/")) respond(out, "200 OK", page, "text/html; charset=utf-8");
                 else if (path.equals("/style.css")) respond(out, "200 OK", style, "text/css; charset=utf-8");
                 else if (path.equals("/capture.js")) respond(out, "200 OK", app, "text/javascript; charset=utf-8");
-                else if (path.equals("/stream") && authorized(headers)) stream(client, out);
-                else if (path.equals("/recordings") && authorized(headers)) listTakes(out);
-                else if (path.startsWith("/recordings/") && authorized(headers))
-                    sendTake(out, path.substring("/recordings/".length()));
-                else respond(out, "404 Not Found", "", "text/plain");
+                else if (path.equals("/session") || path.equals("/stream") || path.equals("/recordings") ||
+                        path.startsWith("/recordings/")) {
+                    if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");
+                    else if (path.equals("/session")) respond(out, "200 OK", "", "text/plain");
+                    else if (path.equals("/stream")) stream(client, out);
+                    else if (path.equals("/recordings")) listTakes(out);
+                    else sendTake(out, path.substring("/recordings/".length()));
+                } else respond(out, "404 Not Found", "", "text/plain");
             } else if (request[0].equals("POST") && path.equals("/pair") && origin != null) {
                 if (pair(headers.get("x-nout-code"))) respond(out, "200 OK", token, "text/plain");
                 else respond(out, "403 Forbidden", "Check the pairing code shown in NOUT.", "text/plain");
-            } else if (request[0].equals("POST") && path.equals("/video") && origin != null && authorized(headers)) {
-                String mode = headers.getOrDefault("x-nout-video", "");
-                if (!mode.equals("0") && !mode.equals("1") && !mode.equals("2") && !mode.equals("3")) {
-                    respond(out, "400 Bad Request", "", "text/plain");
-                } else if (mode.equals("3") && NoutTake.videoActive()) {
-                    respond(out, "409 Conflict", "Stop the tablet MP4 recording first.", "text/plain");
-                } else if (selectVideo(mode.charAt(0) - '0')) {
-                    respond(out, "200 OK", "", "text/plain");
-                } else respond(out, "409 Conflict", "", "text/plain");
-            } else if (request[0].equals("POST") && path.equals("/transport") && origin != null && authorized(headers)) {
-                String action = headers.getOrDefault("x-nout-play", "");
-                if (!action.equals("0") && !action.equals("1")) respond(out, "400 Bad Request", "", "text/plain");
-                else {
-                    transport.accept(action.equals("1"));
-                    respond(out, "200 OK", "", "text/plain");
-                }
-            } else respond(out, "403 Forbidden", "", "text/plain");
+            } else if (request[0].equals("POST") && path.equals("/library/samples") && origin != null) {
+                if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");
+                else receiveSample(client, in, out, headers);
+            } else respond(out, "404 Not Found", "", "text/plain");
         } catch (IOException ignored) {
             // Browser navigation, stopping capture, or losing the USB link closes the request.
         }
@@ -254,8 +202,68 @@ final class NoutCapture implements AutoCloseable {
         }
     }
 
+    private void receiveSample(Socket client, InputStream in, DataOutputStream out,
+                               Map<String, String> headers) throws IOException {
+        long length;
+        try {
+            length = Long.parseLong(headers.getOrDefault("content-length", ""));
+        } catch (NumberFormatException invalid) {
+            respond(out, "411 Length Required", "Choose a WAV file to send.", "text/plain");
+            return;
+        }
+        if (length > MAX_WAV_BYTES) {
+            respond(out, "413 Content Too Large", "The WAV exceeds NOUT's sample size limit.", "text/plain");
+            return;
+        }
+        String name;
+        try {
+            name = URLDecoder.decode(headers.getOrDefault("x-nout-name", ""), "UTF-8").trim();
+        } catch (IllegalArgumentException invalid) {
+            name = "";
+        }
+        if (length < 12 || name.length() > 255 || !name.toLowerCase(Locale.ROOT).endsWith(".wav") ||
+                name.contains("/") || name.contains("\\") || name.chars().anyMatch(Character::isISOControl)) {
+            respond(out, "400 Bad Request", "Choose a WAV file with a valid filename.", "text/plain");
+            return;
+        }
+        if (!upload.tryAcquire()) {
+            respond(out, "409 Conflict", "A sample is already uploading.", "text/plain");
+            return;
+        }
+        File temp = null;
+        try {
+            client.setSoTimeout(10_000);
+            temp = File.createTempFile("nout-usb-", ".wav", cache);
+            byte[] buffer = new byte[32_768];
+            try (FileOutputStream file = new FileOutputStream(temp)) {
+                for (long remaining = length; remaining > 0;) {
+                    int count = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                    if (count < 0) throw new EOFException("The upload ended early.");
+                    file.write(buffer, 0, count);
+                    remaining -= count;
+                }
+            }
+            NoutWave.Sample sample;
+            try (InputStream file = new FileInputStream(temp)) {
+                sample = NoutWave.read(file);
+            } catch (IOException invalid) {
+                String message = invalid.getMessage();
+                respond(out, "422 Unprocessable Content", message == null ? "Invalid WAV file." : message, "text/plain");
+                return;
+            }
+            if (closed) return;
+            store.addSample(NoutStore.newId(), name, sample, false);
+            respond(out, "201 Created", name, "text/plain; charset=utf-8");
+        } catch (IOException failure) {
+            if (!closed) respond(out, "500 Internal Server Error", "NOUT could not save this sample.", "text/plain");
+        } finally {
+            if (temp != null) temp.delete();
+            upload.release();
+        }
+    }
+
     private boolean authorized(Map<String, String> headers) {
-        return equal(token, headers.get("x-nout-token"));
+        return !closed && equal(token, headers.get("x-nout-token"));
     }
 
     private synchronized boolean pair(String supplied) {
@@ -274,9 +282,6 @@ final class NoutCapture implements AutoCloseable {
         if (closed || viewer != null) return false;
         consumed = produced;
         drops = 0;
-        frame = null;
-        videoProfile = AUDIO_ONLY;
-        motion = null;
         viewer = client;
         return true;
     }
@@ -290,7 +295,6 @@ final class NoutCapture implements AutoCloseable {
             headers(out, "200 OK", "application/octet-stream", -1);
             out.flush();
             byte[] pcm = new byte[NoutEngine.BLOCK * 4];
-            Frame sent = null;
             long statusAt = -1000;
             while (!closed && viewer == client) {
                 boolean sentData = false;
@@ -308,26 +312,6 @@ final class NoutCapture implements AutoCloseable {
                     packet(out, 'A', rate, time, pcm);
                     sentData = true;
                 }
-                Frame latest = frame;
-                if (latest != null && sent != latest && latest.info == videoProfile) {
-                    packet(out, 'V', latest.info, latest.time, latest.data);
-                    sent = latest;
-                    sentData = true;
-                }
-                MotionStream video = motion;
-                if (video != null) {
-                    Frame next = video.frames.poll();
-                    if (next != null) {
-                        packet(out, 'H', next.info, next.time, next.data);
-                        sentData = true;
-                    }
-                    String error = video.error;
-                    if (error != null) {
-                        video.error = null;
-                        packet(out, 'E', MOTION, 0, error.getBytes(StandardCharsets.UTF_8));
-                        sentData = true;
-                    }
-                }
                 long now = SystemClock.elapsedRealtime();
                 if (now - statusAt >= 500) {
                     packet(out, 'S', playing.getAsBoolean() ? 1 : 0, now,
@@ -339,12 +323,7 @@ final class NoutCapture implements AutoCloseable {
                 else LockSupport.parkNanos(3_000_000);
             }
         } finally {
-            synchronized (this) {
-                viewer = null;
-                frame = null;
-                videoProfile = AUDIO_ONLY;
-                motion = null;
-            }
+            synchronized (this) { viewer = null; }
         }
     }
 
@@ -360,7 +339,7 @@ final class NoutCapture implements AutoCloseable {
         out.writeBytes("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n");
         if (count >= 0) out.writeBytes("Content-Length: " + count + "\r\n");
         out.writeBytes("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
-                + "Content-Security-Policy: default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'\r\n"
+                + "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'\r\n"
                 + "Connection: close\r\n\r\n");
     }
 

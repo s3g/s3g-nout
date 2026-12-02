@@ -7,8 +7,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
@@ -36,7 +34,6 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONException;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -84,11 +81,8 @@ public final class NoutActivity extends Activity {
             new Thread(() -> {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE);
                 task.run();
-            }, "NOUT capture encoder"));
-    private final Runnable captureTick = this::captureFrame;
+            }, "NOUT USB sharing"));
     private NoutCapture capture;
-    private Bitmap captureBitmap;
-    private NoutVideo motionVideo;
     private View captureRoot;
     private Button captureButton;
     private AlertDialog captureDialog;
@@ -96,7 +90,6 @@ public final class NoutActivity extends Activity {
     private boolean captureStarting;
     private boolean requestingScreen, tabletTake, taking, savingTake;
     private Intent screenGrant;
-    private volatile boolean encodingFrame;
     NoutAudio audio;
     int selectedHead, selectedSource, dragMode;
     private int pendingSlot, pendingImportRequest;
@@ -158,7 +151,7 @@ public final class NoutActivity extends Activity {
         ui.removeCallbacks(refresh);
         if (!requestingScreen) {
             stopTabletTake();
-            stopCapture();
+            dismissCaptureDialog();
             deck.cancel();
             stopPlayback();
             stopPreview();
@@ -256,13 +249,10 @@ public final class NoutActivity extends Activity {
         captureButton.setEnabled(false);
         captureWorker.execute(() -> {
             try {
-                NoutCapture server = new NoutCapture(getAssets(), NoutCapture.recordingFolder(getFilesDir()), () -> audio.playing,
-                        enabled -> ui.post(() -> {
-                            if (request == captureRequest && capture != null && play.isEnabled()
-                                    && enabled != audio.playing) play.performClick();
-                        }));
+                NoutCapture server = new NoutCapture(getAssets(), NoutCapture.recordingFolder(getFilesDir()),
+                        getCacheDir(), store, () -> audio.playing);
                 ui.post(() -> {
-                    if (!started || isDestroyed() || request != captureRequest) {
+                    if (isDestroyed() || request != captureRequest) {
                         server.close();
                         return;
                     }
@@ -270,8 +260,7 @@ public final class NoutActivity extends Activity {
                     audio.capture = server;
                     captureStarting = false;
                     updateCaptureButton();
-                    ui.post(captureTick);
-                    showCaptureCode();
+                    if (started) showCaptureCode();
                 });
             } catch (IOException failure) {
                 ui.post(() -> {
@@ -286,7 +275,7 @@ public final class NoutActivity extends Activity {
 
     private void showCaptureCode() {
         captureDialog = new AlertDialog.Builder(this).setTitle("USB capture on")
-                .setMessage("Pairing code " + capture.code + "\n\nOpen the USB capture page on your computer and enter this code.")
+                .setMessage("Pairing code " + capture.code + "\n\nOpen NOUT USB on your computer. This browser stays paired until sharing ends.")
                 .setNeutralButton("Stop sharing", (dialog, which) -> stopCapture())
                 .setNegativeButton("Record on tablet", (dialog, which) -> showTabletFormats())
                 .setPositiveButton("Done", null)
@@ -296,19 +285,20 @@ public final class NoutActivity extends Activity {
     private void stopCapture() {
         captureRequest++;
         captureStarting = false;
-        ui.removeCallbacks(captureTick);
-        if (captureDialog != null) {
-            captureDialog.dismiss();
-            captureDialog = null;
-        }
+        dismissCaptureDialog();
         audio.capture = null;
         if (capture != null) {
             capture.close();
             capture = null;
         }
-        captureBitmap = null;
-        stopMotionVideo();
         updateCaptureButton();
+    }
+
+    private void dismissCaptureDialog() {
+        if (captureDialog != null) {
+            captureDialog.dismiss();
+            captureDialog = null;
+        }
     }
 
     private void updateCaptureButton() {
@@ -329,10 +319,6 @@ public final class NoutActivity extends Activity {
 
     private void requestTabletVideo() {
         if (Build.VERSION.SDK_INT < 29) { notice("Video recording needs Android 10 or newer."); return; }
-        if (capture != null && capture.videoProfile() >= NoutCapture.RECORD) {
-            notice("Stop the browser video recording before starting a tablet video.");
-            return;
-        }
         new AlertDialog.Builder(this).setTitle("Record the NOUT screen")
                 .setMessage("The video records the display while NOUT is open. Leaving NOUT ends the take.")
                 .setNegativeButton("Cancel", null)
@@ -414,75 +400,6 @@ public final class NoutActivity extends Activity {
         android.widget.Toast.makeText(this, result, android.widget.Toast.LENGTH_SHORT).show();
     }
 
-    private void captureFrame() {
-        NoutCapture session = capture;
-        if (session == null || !started) return;
-        int profile = session.videoProfile();
-        NoutCapture.MotionStream motion = session.motion;
-        if (motionVideo != null && motionVideo.stream != motion) stopMotionVideo();
-        if (profile == NoutCapture.MOTION) {
-            if (motionVideo == null && motion != null && captureRoot.getWidth() > 1 && captureRoot.getHeight() > 1) {
-                motionVideo = new NoutVideo(ui, captureRoot, motion);
-            }
-            if (!encodingFrame) captureBitmap = null;
-            ui.postDelayed(captureTick, 125);
-            return;
-        }
-        if (encodingFrame) {
-            ui.postDelayed(captureTick, 16);
-            return;
-        }
-        ui.postDelayed(captureTick, profile == NoutCapture.RECORD ? 100 : 125);
-        if (profile == NoutCapture.AUDIO_ONLY) {
-            captureBitmap = null;
-            return;
-        }
-        View view = captureRoot;
-        int sourceWidth = view.getWidth(), sourceHeight = view.getHeight();
-        if (sourceWidth < 2 || sourceHeight < 2) return;
-        int limitWidth = profile == NoutCapture.RECORD ? 2560 : 1600;
-        int limitHeight = profile == NoutCapture.RECORD ? 1600 : 1000;
-        float scale = Math.min(1, Math.min(limitWidth / (float) sourceWidth, limitHeight / (float) sourceHeight));
-        // H.264 uses even dimensions. Preserve the native frame when it fits.
-        int width = Math.max(2, (int) (sourceWidth * scale) & ~1);
-        int height = Math.max(2, (int) (sourceHeight * scale) & ~1);
-        if (captureBitmap == null || captureBitmap.getWidth() != width || captureBitmap.getHeight() != height) {
-            captureBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        }
-        Bitmap frame = captureBitmap;
-        long time = SystemClock.elapsedRealtime();
-        encodingFrame = true;
-        drawCapture(view, session, frame, profile, time);
-    }
-
-    private void stopMotionVideo() {
-        if (motionVideo == null) return;
-        motionVideo.close();
-        motionVideo = null;
-    }
-
-    private void drawCapture(View view, NoutCapture session, Bitmap frame, int profile, long time) {
-        Canvas canvas = new Canvas(frame);
-        canvas.scale(frame.getWidth() / (float) view.getWidth(), frame.getHeight() / (float) view.getHeight());
-        view.draw(canvas);
-        encodeCapture(session, frame, profile, time);
-    }
-
-    private void encodeCapture(NoutCapture session, Bitmap frame, int profile, long time) {
-        captureWorker.execute(() -> {
-            try {
-                if (session.videoProfile() != profile) return;
-                ByteArrayOutputStream jpeg = new ByteArrayOutputStream(profile == NoutCapture.RECORD ? 160_000 : 64_000);
-                int quality = profile == NoutCapture.RECORD ? 93 : 92;
-                if (frame.compress(Bitmap.CompressFormat.JPEG, quality, jpeg)) {
-                    session.video(jpeg.toByteArray(), time, profile);
-                }
-            } finally {
-                encodingFrame = false;
-            }
-        });
-    }
-
     private LinearLayout buildDeckControls() {
         LinearLayout controls = column();
         controls.addView(label("HEAD", 12, MUTED));
@@ -501,11 +418,9 @@ public final class NoutActivity extends Activity {
         rateValue.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         rateRow.addView(rateValue, new LinearLayout.LayoutParams(0, -1, 1));
         controls.addView(rateRow, new LinearLayout.LayoutParams(-1, dp(22)));
-        rate = new SeekBar(this);
+        rate = new NoutSlider(this);
         rate.setMax(160);
         rate.setContentDescription("Head playback rate");
-        rate.setProgressTintList(android.content.res.ColorStateList.valueOf(ACTIVE));
-        rate.setThumbTintList(android.content.res.ColorStateList.valueOf(ACTIVE));
         rate.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (!fromUser) return;
@@ -589,12 +504,10 @@ public final class NoutActivity extends Activity {
         rowParams.topMargin = dp(12);
         controls.addView(outputRow, rowParams);
 
-        SeekBar output = new SeekBar(this);
+        SeekBar output = new NoutSlider(this);
         output.setContentDescription("Output gain");
         output.setMax(NoutEngine.OUTPUT_MAX_DB - NoutEngine.OUTPUT_MIN_DB);
         output.setProgress(initialDb - NoutEngine.OUTPUT_MIN_DB);
-        output.setProgressTintList(android.content.res.ColorStateList.valueOf(ACTIVE));
-        output.setThumbTintList(android.content.res.ColorStateList.valueOf(ACTIVE));
         output.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (!fromUser) return;

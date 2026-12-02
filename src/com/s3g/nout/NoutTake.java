@@ -4,6 +4,7 @@ import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.media.projection.MediaProjection;
@@ -251,7 +252,7 @@ final class NoutTake {
                 if (stopDeadline > 0 && SystemClock.elapsedRealtime() > stopDeadline)
                     throw new IOException("The recorder did not finish encoding the take.");
                 if (!announced && timeUs() - begin > 5_000_000)
-                    throw new IOException("Android did not provide screen frames. Select NOUT when sharing.");
+                    throw new IOException("Android did not provide screen frames.");
                 LockSupport.parkNanos(2_000_000);
             }
             if (!mux.started || video.count < 2 || audio.count == 0)
@@ -284,6 +285,26 @@ final class NoutTake {
         }
     }
 
+    private static MediaCodec openVideoEncoder(MediaFormat format) throws IOException {
+        int width = format.getInteger(MediaFormat.KEY_WIDTH);
+        int height = format.getInteger(MediaFormat.KEY_HEIGHT);
+        MediaCodecInfo[] encoders = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+        for (MediaCodecInfo encoder : encoders) {
+            if (!encoder.isEncoder() || (Build.VERSION.SDK_INT >= 29 && !encoder.isHardwareAccelerated())) continue;
+            MediaCodec codec = null;
+            try {
+                MediaCodecInfo.CodecCapabilities capabilities = encoder.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                if (!capabilities.getVideoCapabilities().isSizeSupported(width, height)) continue;
+                codec = MediaCodec.createByCodecName(encoder.getName());
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                return codec;
+            } catch (IOException | IllegalArgumentException | IllegalStateException unavailable) {
+                if (codec != null) codec.release();
+            }
+        }
+        throw new IOException("No compatible hardware H.264 encoder");
+    }
+
     private static final class EncodeTrack implements AutoCloseable {
         final MediaCodec codec;
         final boolean video;
@@ -293,7 +314,7 @@ final class NoutTake {
 
         EncodeTrack(MediaFormat format, boolean video) throws IOException {
             this.video = video;
-            codec = video ? NoutVideo.openEncoder(format) : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+            codec = video ? openVideoEncoder(format) : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
             if (!video) {
                 try {
                     codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
