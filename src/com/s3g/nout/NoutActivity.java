@@ -42,7 +42,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -56,7 +55,7 @@ import java.util.function.Consumer;
 public final class NoutActivity extends Activity {
     static final int BOTH = 0, RADIUS = 1, ANGLE = 2;
     private static final int SCREEN_PERMISSION = 4;
-    private static final int OPEN_WAV = 1, MIC_PERMISSION = 2, IMPORT_LIBRARY = 3, MAX_MOTION_MS = 30_000;
+    private static final int OPEN_WAV = 1, MIC_PERMISSION = 2, IMPORT_LIBRARY = 3;
     private static final float[] DEFAULT_RATES = {1f, .5f, -.5f, .75f};
     private static final int BACK = 0xff101719, BUTTON = 0xff233238;
     static final int PANEL = 0xff151e22;
@@ -94,8 +93,8 @@ public final class NoutActivity extends Activity {
     int selectedHead, selectedSource, dragMode;
     private int pendingSlot, pendingImportRequest;
     private Intent pendingImport;
-    private boolean loading, armed, started;
-    private MotionTake take;
+    private boolean loading, armed, groupMotion, started;
+    private NoutMotionTake take;
     private AtomicBoolean micStop;
     private NoutDeck deck;
     private NoutPanels panels;
@@ -107,7 +106,7 @@ public final class NoutActivity extends Activity {
     private String previewId;
     private AudioManager audioManager;
     private AudioFocusRequest focus;
-    private Button play, libraryButton, projectsButton, load, mic, match, record, motion, clear, mode;
+    private Button play, libraryButton, projectsButton, load, mic, match, record, motion, clear, mode, motionMode;
     private TextView status, projectTitle, readout, rateValue, sourceLabel, sourceLevel, outputLevel;
     private SeekBar rate;
     private String message = "";
@@ -444,15 +443,22 @@ public final class NoutActivity extends Activity {
         distribute(manual, button("1×", () -> changeSpeed(1f)));
         controls.addView(manual);
         controls.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        controls.addView(heading("MOTION"));
+        LinearLayout motionHeader = row();
+        motionHeader.addView(heading("MOTION"), new LinearLayout.LayoutParams(0, -2, 1));
+        motionMode = button("Single head", () -> {
+            groupMotion = !groupMotion;
+            updateButtons();
+        });
+        motionHeader.addView(motionMode, new LinearLayout.LayoutParams(dp(104), dp(34)));
+        controls.addView(motionHeader);
         LinearLayout motionRow = row();
         record = button("Rec motion", () -> {
             if (take != null) return;
             armed = !armed;
             updateButtons();
         });
-        motion = button("Motion off", () -> updateMotion(selectedHead, motions[selectedHead], !looping[selectedHead]));
-        clear = button("Clear", () -> updateMotion(selectedHead, null, false));
+        motion = button("Motion off", () -> changeMotion(false));
+        clear = button("Clear", () -> changeMotion(true));
         distribute(motionRow, record);
         distribute(motionRow, motion);
         distribute(motionRow, clear);
@@ -539,29 +545,40 @@ public final class NoutActivity extends Activity {
 
     boolean micBusy() { return micStop != null; }
 
-    void grab(int head, boolean radial, boolean angular) {
+    void grab(int head, boolean radial, boolean angular, long time) {
         selectHead(head);
-        if (!armed || take != null) return;
-        take = new MotionTake(head, radial, angular);
+        if (!armed) return;
+        if (take == null) take = new NoutMotionTake(time, groupMotion);
+        take.grab(head, radial, angular, time);
         updateButtons();
     }
 
-    void drag(int head, float radius, float phase, boolean angular, float capturedAngle) {
+    void drag(int head, float radius, float phase, boolean angular, float capturedAngle, long time) {
         if (radius >= 0) radii[head] = radius;
         if (angular && phase >= 0) angles[head] = phase;
-        if (take != null && take.head == head) take.write(radius, capturedAngle);
+        if (take != null) take.write(head, radius, capturedAngle, time);
         audio.move(head, radius, phase, true, angular);
     }
 
-    void release(int head, boolean cancelled) {
+    void release(int head, boolean cancelled, long time) {
         audio.move(head, -1, -1, false, false);
         prefs.edit().putFloat("radius" + head, radii[head]).putFloat("angle" + head, angles[head]).apply();
-        if (take == null || take.head != head) return;
-        NoutEngine.Motion result = cancelled ? null : take.finish();
+        if (take == null || (!cancelled && !take.release(head))) return;
+        NoutEngine.Motion[] result = cancelled ? null : take.finish(time, groupMotion ? NoutStore.newId() : null);
         take = null;
         armed = false;
-        if (result != null) updateMotion(head, result, true);
-        else updateButtons();
+        int changed = 0;
+        if (result != null) {
+            for (int index = 0; index < result.length; index++) {
+                if (result[index] == null) continue;
+                motions[index] = result[index];
+                looping[index] = true;
+                changed |= 1 << index;
+            }
+        }
+        if (changed != 0) saveMotions(changed);
+        if (Integer.bitCount(changed) > 1) notice("Recorded " + Integer.bitCount(changed) + " heads");
+        updateButtons();
     }
 
     void selectHead(int head) {
@@ -591,27 +608,60 @@ public final class NoutActivity extends Activity {
 
     private void persistRate(int head) { prefs.edit().putFloat("rate" + head, rates[head]).apply(); }
 
-    private void updateMotion(int head, NoutEngine.Motion gesture, boolean enabled) {
-        motions[head] = gesture;
-        looping[head] = gesture != null && enabled;
-        audio.command(() -> audio.engine.setMotion(head, gesture, enabled));
-        saveHead(head);
+    private int motionTargets() {
+        NoutEngine.Motion motion = motions[selectedHead];
+        if (motion == null) return 0;
+        if (!groupMotion || motion.clock == null) return 1 << selectedHead;
+        int targets = 0;
+        for (int head = 0; head < motions.length; head++) {
+            if (motions[head] != null && motions[head].clock == motion.clock) targets |= 1 << head;
+        }
+        return targets;
+    }
+
+    private int loopsOn(int targets) {
+        int enabled = 0;
+        for (int head = 0; head < looping.length; head++) {
+            if (looping[head]) enabled |= 1 << head;
+        }
+        return enabled & targets;
+    }
+
+    private void changeMotion(boolean erase) {
+        int targets = motionTargets();
+        boolean enable = !erase && loopsOn(targets) != targets;
+        for (int head = 0; head < motions.length; head++) {
+            if ((targets & (1 << head)) == 0) continue;
+            if (erase) motions[head] = null;
+            looping[head] = enable;
+        }
+        saveMotions(targets);
         updateButtons();
     }
 
-    private void saveHead(int head) {
-        SharedPreferences.Editor editor = prefs.edit().putFloat("rate" + head, rates[head])
-                .putBoolean("loop" + head, looping[head]);
-        NoutEngine.Motion gesture = motions[head];
-        if (gesture == null) editor.remove("points" + head).remove("angles" + head).remove("length" + head);
-        else {
-            try {
-                writeMotionTrack(editor, "points" + head, gesture.radii);
-                writeMotionTrack(editor, "angles" + head, gesture.angles);
-            } catch (JSONException invalid) { return; }
-            editor.putInt("length" + head, gesture.durationMs);
-        }
+    private void saveMotions(int changed) {
+        NoutEngine.Motion[] saved = motions.clone();
+        boolean[] enabled = looping.clone();
+        SharedPreferences.Editor editor = prefs.edit();
+        try {
+            for (int head = 0; head < saved.length; head++) {
+                if ((changed & (1 << head)) == 0) continue;
+                NoutEngine.Motion gesture = saved[head];
+                editor.putFloat("rate" + head, rates[head]).putBoolean("loop" + head, enabled[head]);
+                writeMotionTrack(editor, "points" + head, gesture == null ? null : gesture.radii);
+                writeMotionTrack(editor, "angles" + head, gesture == null ? null : gesture.angles);
+                if (gesture == null) editor.remove("length" + head);
+                else editor.putInt("length" + head, gesture.durationMs);
+                if (gesture == null || gesture.clock == null) editor.remove("motionGroup" + head);
+                else editor.putString("motionGroup" + head, gesture.clock.id);
+            }
+        } catch (JSONException invalid) { return; }
         editor.apply();
+        audio.command(() -> {
+            for (int head = 0; head < saved.length; head++) {
+                if ((changed & (1 << head)) != 0) audio.engine.setMotion(head, saved[head], enabled[head]);
+            }
+        });
     }
 
     private static void writeMotionTrack(SharedPreferences.Editor editor, String key, float[] values)
@@ -640,6 +690,7 @@ public final class NoutActivity extends Activity {
     }
 
     private void restorePerformance() {
+        Map<String, NoutEngine.MotionClock> clocks = new HashMap<>();
         for (int i = 0; i < rates.length; i++) {
             final int head = i;
             rates[head] = prefs.getFloat("rate" + head, DEFAULT_RATES[head]);
@@ -650,12 +701,22 @@ public final class NoutActivity extends Activity {
             looping[head] = false;
             try {
                 int duration = prefs.getInt("length" + head, 0);
-                if (duration >= 140 && duration <= MAX_MOTION_MS) {
+                if (duration >= NoutMotionTake.MIN_MS && duration <= NoutMotionTake.MAX_MS) {
                     // The points key is the radius track in older saved takes.
                     float[] radii = readMotionTrack("points" + head, 3f);
                     float[] angles = readMotionTrack("angles" + head, Math.nextDown(1f));
                     if (radii != null || angles != null) {
-                        motions[head] = new NoutEngine.Motion(radii, angles, duration);
+                        String groupId = prefs.getString("motionGroup" + head, null);
+                        NoutEngine.MotionClock clock = null;
+                        if (groupId != null && !groupId.isEmpty()) {
+                            NoutEngine.MotionClock shared = clocks.get(groupId);
+                            if (shared == null) {
+                                shared = new NoutEngine.MotionClock(groupId, duration);
+                                clocks.put(groupId, shared);
+                            }
+                            if (shared.durationMs == duration) clock = shared;
+                        }
+                        motions[head] = new NoutEngine.Motion(radii, angles, duration, clock);
                         looping[head] = prefs.getBoolean("loop" + head, true);
                     }
                 }
@@ -1087,7 +1148,7 @@ public final class NoutActivity extends Activity {
         currentProject = session.project;
         selectedSource = selectedHead = dragMode = 0;
         take = null;
-        armed = false;
+        armed = groupMotion = false;
         for (int slot = 0; slot < session.rings.length; slot++) {
             Loaded data = session.rings[slot];
             installSource(slot, data.sample, data.entry.name, data.match);
@@ -1196,13 +1257,24 @@ public final class NoutActivity extends Activity {
         mic.setContentDescription(busy ? "Stop microphone recording" : "Record built-in microphone to selected ring");
         shade(mic, busy, RECORD);
         mode.setText(DRAG_NAMES[dragMode]);
+        mode.setEnabled(take == null);
+        motionMode.setEnabled(!busy && take == null);
+        motionMode.setText(groupMotion ? "Group" : "Single head");
+        motionMode.setContentDescription(groupMotion ? "Motion capture scope: Group" : "Motion capture scope: Single head");
+        shade(motionMode, groupMotion, ACTIVE);
         record.setEnabled(!busy && take == null);
-        record.setText(take != null ? "Recording" : armed ? "Motion armed" : "Rec motion");
+        record.setText(take != null ? "Recording" : armed ? (groupMotion ? "Group armed" : "Motion armed") : "Rec motion");
         shade(record, armed, RECORD);
-        motion.setEnabled(motions[selectedHead] != null && !busy);
-        motion.setText(looping[selectedHead] ? "Motion on" : "Motion off");
-        shade(motion, looping[selectedHead], ACTIVE);
-        clear.setEnabled(motions[selectedHead] != null && !busy);
+        int targets = motionTargets();
+        int enabled = loopsOn(targets);
+        boolean linked = Integer.bitCount(targets) > 1;
+        boolean canEdit = targets != 0 && !busy && take == null;
+        motion.setEnabled(canEdit);
+        String label = linked ? "Group" : "Motion";
+        motion.setText(label + (enabled == 0 ? " off" : enabled == targets ? " on" : " mixed"));
+        shade(motion, enabled != 0, ACTIVE);
+        clear.setText(linked ? "Clear group" : "Clear");
+        clear.setEnabled(canEdit);
         rate.setProgress(Math.round(rates[selectedHead] * 40) + 80);
         rateValue.setText(speedText(rates[selectedHead]));
         NoutWave.Sample sample = sources[selectedSource];
@@ -1226,6 +1298,7 @@ public final class NoutActivity extends Activity {
         if (gesture != null) {
             String axes = gesture.angles == null ? "radius" : gesture.radii == null ? "angle" : "radius + angle";
             description = String.format(Locale.US, "   ·   %.1f s %s", gesture.durationMs / 1000f, axes);
+            if (gesture.clock != null) description += " · group";
         }
         readout.setText(blend + "   ·   " + (int) (head.phaseOf(nearest) * 360) + "°" + description);
     }
@@ -1313,48 +1386,4 @@ public final class NoutActivity extends Activity {
         }
     }
 
-    private static final class MotionTake {
-        private static final int INTERVAL = 16;
-        private static final int CAPACITY = MAX_MOTION_MS / INTERVAL + 1;
-        final int head;
-        final long start = SystemClock.uptimeMillis();
-        final float[] radii, angles;
-        int next;
-        float lastRadius, lastAngle;
-
-        MotionTake(int head, boolean radial, boolean angular) {
-            this.head = head;
-            radii = radial ? new float[CAPACITY] : null;
-            angles = angular ? new float[CAPACITY] : null;
-        }
-
-        void write(float radius, float angle) {
-            int index = (int) Math.min(CAPACITY - 1, (SystemClock.uptimeMillis() - start) / INTERVAL);
-            if (index + 1 < next) return;
-            if (angle >= 1f) angle = 0f;
-            if (radii != null) fill(radii, index, next == 0 ? radius : lastRadius, radius, false);
-            if (angles != null) fill(angles, index, next == 0 ? angle : lastAngle, angle, true);
-            next = index + 1;
-            lastRadius = radius;
-            lastAngle = angle;
-        }
-
-        private void fill(float[] values, int index, float from, float to, boolean circular) {
-            int missing = index - next + 1;
-            float delta = circular ? NoutEngine.angleDelta(to - from) : to - from;
-            for (int i = 0; i < missing; i++) {
-                float value = from + delta * (i + 1) / missing;
-                values[next + i] = circular ? value - (float) Math.floor(value) : value;
-            }
-            values[index] = to;
-        }
-
-        NoutEngine.Motion finish() {
-            int duration = (int) Math.min(MAX_MOTION_MS, SystemClock.uptimeMillis() - start);
-            if (duration < 140 || next == 0) return null;
-            write(lastRadius, lastAngle);
-            return new NoutEngine.Motion(radii == null ? null : Arrays.copyOf(radii, next),
-                    angles == null ? null : Arrays.copyOf(angles, next), duration);
-        }
-    }
 }

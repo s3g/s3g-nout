@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
@@ -268,6 +269,7 @@ final class NoutDeck extends View {
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked(), pointer = event.getActionIndex();
+        long time = event.getEventTime();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             if (panel.micBusy()) return true;
             float x = event.getX(pointer), y = event.getY(pointer);
@@ -276,7 +278,7 @@ final class NoutDeck extends View {
             if (head < 0) return true;
             boolean radial = panel.dragMode != NoutActivity.ANGLE;
             boolean angular = panel.dragMode != NoutActivity.RADIUS;
-            panel.grab(head, radial, angular);
+            panel.grab(head, radial, angular, time);
             float distance = (float) Math.hypot(x - half, y - half);
             float rawRadius = (distance / width - INNER) / STEP;
             float angle = angle(x, y);
@@ -286,18 +288,18 @@ final class NoutDeck extends View {
             float phaseOffset = hit >= 0 ? phase - angle : 0;
             Drag drag = new Drag(head, radial, angular, radiusOffset, phaseOffset, hit >= 0 ? angle : -1, phase);
             touches.put(event.getPointerId(pointer), drag);
-            move(drag, x, y);
+            move(drag, x, y, time);
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < event.getPointerCount(); i++) {
                 Drag drag = touches.get(event.getPointerId(i));
-                if (drag != null) move(drag, event.getX(i), event.getY(i));
+                if (drag != null) move(drag, event.getX(i), event.getY(i), time);
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             int id = event.getPointerId(pointer);
             Drag drag = touches.get(id);
             if (drag != null) {
-                move(drag, event.getX(pointer), event.getY(pointer));
-                panel.release(drag.head, false);
+                move(drag, event.getX(pointer), event.getY(pointer), time);
+                panel.release(drag.head, false, time);
                 touches.remove(id);
             }
             if (action == MotionEvent.ACTION_UP) performClick();
@@ -308,7 +310,8 @@ final class NoutDeck extends View {
     @Override public boolean performClick() { super.performClick(); return true; }
 
     void cancel() {
-        for (int i = 0; i < touches.size(); i++) panel.release(touches.valueAt(i).head, true);
+        long time = SystemClock.uptimeMillis();
+        for (int i = 0; i < touches.size(); i++) panel.release(touches.valueAt(i).head, true, time);
         touches.clear();
     }
 
@@ -351,7 +354,7 @@ final class NoutDeck extends View {
         return phase < 0 ? phase + 1 : phase;
     }
 
-    private void move(Drag drag, float x, float y) {
+    private void move(Drag drag, float x, float y, long time) {
         float distance = (float) Math.hypot(x - half, y - half);
         float angle = angle(x, y);
         float change = Math.abs(angle - drag.lastAngle);
@@ -367,7 +370,7 @@ final class NoutDeck extends View {
             drag.radius = Math.max(0, Math.min(3, ring));
         }
         float capturedAngle = drag.phase >= 0 ? drag.phase : drag.initialPhase;
-        panel.drag(drag.head, drag.radius, seek ? drag.phase : -1, drag.angular, capturedAngle);
+        panel.drag(drag.head, drag.radius, seek ? drag.phase : -1, drag.angular, capturedAngle, time);
         postInvalidateOnAnimation();
     }
 }

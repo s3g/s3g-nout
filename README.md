@@ -32,7 +32,7 @@ needed. Keep the keystore private.
 ## Play
 
 - Tap **Play** to audition. Move a head across rings to blend neighboring
-  sources. Drag around the ring to scrub in **Loop**, move the grain center in
+  sources with an equal-power fade. Drag around the ring to scrub in **Loop**, move the grain center in
   **Grains**, cue cycle groups in **Wavesets**, or scan the source in
   **Formant**. The selected engine's
   controls stay active while you drag. Radius-only drags and radius recording
@@ -74,13 +74,21 @@ needed. Keep the keystore private.
   angle drags or recorded angle motion can move it. **Roughness** and
   **Subharmonic** shape the pulse train. Noisy or uncertain passages use
   a granular fallback. [Thru Formant license](licenses/thru-formant.txt).
-- Tap **Rec motion**, drag a head, and lift to loop the pass. **Drag both**
+- With **Single head** selected, tap **Rec motion**, drag a head, and lift to loop the pass. **Drag both**
   records radius and angle. **Radius only** leaves the angular clock running,
   and **Angle only** lets you record scrubs at a chosen radius. Loop uses short
   audible scrub windows for recorded angle. Grains follows the recorded angle
   with its grain center, and Wavesets cues groups along the recorded angle.
   **Motion** toggles playback and **Clear** removes the selected take. A new
   take replaces that head’s previous one.
+- Switch **Single head** to **Group**, tap **Rec motion**, and drag up to
+  four heads with separate fingers. The first touch starts the take and the
+  last lift ends it. Each touched head keeps its own path on the same loop
+  clock. Late touches and early lifts hold their first or last position
+  until the shared loop reaches their motion. Only touched heads get new
+  paths. With **Group** selected, **Group on/off** and **Clear group**
+  act on the selected head's linked take. Switch back to **Single head**
+  to edit a head independently. Projects save the link and each path.
 - Select **A–D** and open **Library** to search, preview, and load a sample
   onto that ring. **Import WAVs** can add several samples at once. **Import
   WAV** on the deck adds a sample and immediately assigns it to the selected

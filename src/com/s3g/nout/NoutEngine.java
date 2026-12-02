@@ -19,11 +19,24 @@ final class NoutEngine {
         }
     }
 
+    static final class MotionClock {
+        final String id;
+        final int durationMs;
+        double phase;
+
+        MotionClock(String id, int durationMs) {
+            this.id = id;
+            this.durationMs = durationMs;
+        }
+    }
+
     static final class Motion {
         final float[] radii, angles;
         final int durationMs;
+        final MotionClock clock;
 
-        Motion(float[] radii, float[] angles, int durationMs) {
+        Motion(float[] radii, float[] angles, int durationMs, MotionClock clock) {
+            this.clock = clock;
             this.radii = radii;
             this.angles = angles;
             this.durationMs = durationMs;
@@ -354,6 +367,7 @@ final class NoutEngine {
             renderHead(heads[index], anySolo);
             if (routed) effects.route(index, routedMix, mix);
         }
+        advanceMotionClocks();
         effects.mix(mix);
         System.arraycopy(sourceTarget, 0, sourceGain, 0, COUNT);
         for (int i = 0; i < output.length; i += 2) {
@@ -381,6 +395,25 @@ final class NoutEngine {
         }
     }
 
+    private void advanceMotionClocks() {
+        for (int index = 0; index < heads.length; index++) {
+            Head head = heads[index];
+            if (!head.loop || head.motion == null || head.motion.clock == null) continue;
+            MotionClock clock = head.motion.clock;
+            boolean alreadyAdvanced = false;
+            for (int earlier = 0; earlier < index; earlier++) {
+                Head other = heads[earlier];
+                if (other.loop && other.motion != null && other.motion.clock == clock) {
+                    alreadyAdvanced = true;
+                    break;
+                }
+            }
+            if (!alreadyAdvanced) clock.phase = wrap(clock.phase + BLOCK * motionStep(clock.durationMs));
+        }
+    }
+
+    private double motionStep(int durationMs) { return 1000.0 / (sampleRate * (double) durationMs); }
+
     private static float glide(float value, float target) {
         return Math.abs(target - value) < .001f ? target : value + (target - value) * .22f;
     }
@@ -392,12 +425,14 @@ final class NoutEngine {
         Motion motion = head.loop ? head.motion : null;
         boolean moveRadius = motion != null && motion.radii != null && !head.radialHeld;
         boolean moveAngle = motion != null && motion.angles != null && !head.angularHeld;
-        double motionStep = moveRadius || moveAngle ? 1000.0 / (sampleRate * (double) motion.durationMs) : 0;
+        MotionClock groupClock = motion == null ? null : motion.clock;
+        double motionPhase = groupClock == null ? head.motionPhase : groupClock.phase;
+        double motionStep = moveRadius || moveAngle || groupClock != null ? motionStep(motion.durationMs) : 0;
         int grainLength = sampleRate * settings.size / 1000;
         int grainInterval = sampleRate / settings.density;
         float grainGain = Math.min(1f, 2f * grainInterval / grainLength);
         for (int frame = 0; frame < BLOCK; frame++) {
-            float target = moveRadius ? motion.radiusAt(head.motionPhase) : head.manualRadius;
+            float target = moveRadius ? motion.radiusAt(motionPhase) : head.manualRadius;
             radius += (target - radius) * spatialSlew;
             head.speed += (head.rate - head.speed) * clockSlew;
             head.panLeft += (head.targetLeft - head.panLeft) * clockSlew;
@@ -419,14 +454,14 @@ final class NoutEngine {
                 head.seekRemaining = 0;
             }
             head.scrubbing = scratch;
-            float motionAngle = moveAngle ? motion.angleAt(head.motionPhase) : -1f;
+            float motionAngle = moveAngle ? motion.angleAt(motionPhase) : -1f;
             boolean wavesetEngine = head.mode == NoutPlayback.Mode.WAVESETS;
             boolean formantEngine = head.mode == NoutPlayback.Mode.FORMANT;
             if (moveAngle && !wavesetEngine && !head.grainCuePending) {
                 if (loopEngine) renderMotionAudition(head, radius, motionAngle);
                 Arrays.fill(head.phase, motionAngle);
             }
-            if (motionStep > 0) head.motionPhase = wrap(head.motionPhase + motionStep);
+            if (motionStep > 0) motionPhase = wrap(motionPhase + motionStep);
 
             boolean running = head.rate != 0 || head.angularHeld;
             boolean preview = !loopEngine && (head.previewRemaining > 0 || head.grainCuePending || head.waveHandSeek);
@@ -478,6 +513,7 @@ final class NoutEngine {
             }
             if (head.seekRemaining > 0) head.seekRemaining--;
         }
+        if (groupClock == null) head.motionPhase = motionPhase;
         head.radius = radius;
         publish(head);
         int ring = Math.round(radius);
