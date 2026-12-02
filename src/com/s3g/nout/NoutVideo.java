@@ -90,7 +90,9 @@ final class NoutVideo implements AutoCloseable {
         }
     }
 
-    private MediaCodec openEncoder(MediaFormat format) throws IOException {
+    static MediaCodec openEncoder(MediaFormat format) throws IOException {
+        int width = format.getInteger(MediaFormat.KEY_WIDTH);
+        int height = format.getInteger(MediaFormat.KEY_HEIGHT);
         MediaCodecInfo[] encoders = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
         for (MediaCodecInfo encoder : encoders) {
             if (!encoder.isEncoder() || (Build.VERSION.SDK_INT >= 29 && !encoder.isHardwareAccelerated())) continue;

@@ -95,6 +95,8 @@ final class NoutAudio {
                     }
                     engine.render(buffer);
                     NoutCapture session = capture;
+                    NoutTake take = NoutTake.active;
+                    long takeStamp = take == null ? 0 : NoutTake.timeUs();
                     long time = session == null ? 0 : SystemClock.elapsedRealtime();
                     for (int written = 0; written < buffer.length && playing && !closed;) {
                         int result = track.write(buffer, written, buffer.length - written, AudioTrack.WRITE_BLOCKING);
@@ -102,6 +104,7 @@ final class NoutAudio {
                         written += result;
                     }
                     if (session != null && playing && !closed) session.audio(buffer, outputRate, time);
+                    if (take != null && playing && !closed) take.audio(buffer, outputRate, takeStamp);
                     if (++blocks % 25 == 0) underruns = track.getUnderrunCount();
                 }
             } catch (IOException | IllegalStateException | IllegalArgumentException failure) {

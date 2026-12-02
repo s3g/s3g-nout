@@ -2,9 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.s3g.nout">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application android:label="NOUT" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <service android:name="com.s3g.nout.NoutRecordService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <activity android:name=".NoutActivity" android:exported="true"
             android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
             <intent-filter>

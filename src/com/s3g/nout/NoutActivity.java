@@ -15,9 +15,13 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.ResultReceiver;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -54,6 +58,7 @@ import java.util.function.Consumer;
 
 public final class NoutActivity extends Activity {
     static final int BOTH = 0, RADIUS = 1, ANGLE = 2;
+    private static final int SCREEN_PERMISSION = 4;
     private static final int OPEN_WAV = 1, MIC_PERMISSION = 2, IMPORT_LIBRARY = 3, MAX_MOTION_MS = 30_000;
     private static final float[] DEFAULT_RATES = {1f, .5f, -.5f, .75f};
     private static final int BACK = 0xff101719, BUTTON = 0xff233238;
@@ -89,6 +94,8 @@ public final class NoutActivity extends Activity {
     private AlertDialog captureDialog;
     private int captureRequest;
     private boolean captureStarting;
+    private boolean requestingScreen, tabletTake, taking, savingTake;
+    private Intent screenGrant;
     private volatile boolean encodingFrame;
     NoutAudio audio;
     int selectedHead, selectedSource, dragMode;
@@ -149,15 +156,20 @@ public final class NoutActivity extends Activity {
     @Override protected void onStop() {
         started = false;
         ui.removeCallbacks(refresh);
-        stopCapture();
-        deck.cancel();
-        stopPlayback();
-        stopPreview();
-        if (micStop != null) micStop.set(true);
+        if (!requestingScreen) {
+            stopTabletTake();
+            stopCapture();
+            deck.cancel();
+            stopPlayback();
+            stopPreview();
+            if (micStop != null) micStop.set(true);
+        }
         super.onStop();
     }
 
     @Override protected void onDestroy() {
+        stopTabletTake();
+        stopCapture();
         audio.close();
         files.shutdown();
         captureWorker.shutdown();
@@ -185,7 +197,8 @@ public final class NoutActivity extends Activity {
         header.addView(projectTitle, new LinearLayout.LayoutParams(0, -1, 1));
         libraryButton = button("Library", this::showLibrary);
         projectsButton = button("Projects", browser::projects);
-        captureButton = button(capture == null ? "Capture" : "Capture on", this::showCapture);
+        captureButton = button("Capture", this::showCapture);
+        updateCaptureButton();
         for (Button action : new Button[]{libraryButton, projectsButton, captureButton}) {
             LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(dp(88), dp(44));
             cell.rightMargin = dp(5);
@@ -220,13 +233,18 @@ public final class NoutActivity extends Activity {
     }
 
     private void showCapture() {
+        if (tabletTake) {
+            stopTabletTake();
+            return;
+        }
         if (capture != null) {
             showCaptureCode();
             return;
         }
         if (captureStarting) return;
-        new AlertDialog.Builder(this).setTitle("USB capture")
-                .setMessage("Share the NOUT screen and stereo mix with the computer connected by USB. The browser requires the code shown here while sharing is on.")
+        new AlertDialog.Builder(this).setTitle("Capture")
+                .setMessage("Record a take on the tablet or enable sharing with the computer connected by USB.")
+                .setNeutralButton("Record on tablet", (dialog, which) -> showTabletFormats())
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Enable", (dialog, which) -> startCapture())
                 .show();
@@ -238,7 +256,7 @@ public final class NoutActivity extends Activity {
         captureButton.setEnabled(false);
         captureWorker.execute(() -> {
             try {
-                NoutCapture server = new NoutCapture(getAssets(), () -> audio.playing,
+                NoutCapture server = new NoutCapture(getAssets(), NoutCapture.recordingFolder(getFilesDir()), () -> audio.playing,
                         enabled -> ui.post(() -> {
                             if (request == captureRequest && capture != null && play.isEnabled()
                                     && enabled != audio.playing) play.performClick();
@@ -251,8 +269,7 @@ public final class NoutActivity extends Activity {
                     capture = server;
                     audio.capture = server;
                     captureStarting = false;
-                    captureButton.setEnabled(true);
-                    captureButton.setText("Capture on");
+                    updateCaptureButton();
                     ui.post(captureTick);
                     showCaptureCode();
                 });
@@ -260,7 +277,7 @@ public final class NoutActivity extends Activity {
                 ui.post(() -> {
                     if (request != captureRequest || isDestroyed()) return;
                     captureStarting = false;
-                    captureButton.setEnabled(true);
+                    updateCaptureButton();
                     notice("USB capture could not start: " + failure.getMessage());
                 });
             }
@@ -271,6 +288,7 @@ public final class NoutActivity extends Activity {
         captureDialog = new AlertDialog.Builder(this).setTitle("USB capture on")
                 .setMessage("Pairing code " + capture.code + "\n\nOpen the USB capture page on your computer and enter this code.")
                 .setNeutralButton("Stop sharing", (dialog, which) -> stopCapture())
+                .setNegativeButton("Record on tablet", (dialog, which) -> showTabletFormats())
                 .setPositiveButton("Done", null)
                 .show();
     }
@@ -290,10 +308,110 @@ public final class NoutActivity extends Activity {
         }
         captureBitmap = null;
         stopMotionVideo();
-        if (captureButton != null) {
-            captureButton.setEnabled(true);
-            captureButton.setText("Capture");
+        updateCaptureButton();
+    }
+
+    private void updateCaptureButton() {
+        if (captureButton == null) return;
+        captureButton.setEnabled(!captureStarting && !requestingScreen && !savingTake && (!tabletTake || taking));
+        captureButton.setText(savingTake ? "Saving…" : tabletTake ? (taking ? "Stop take" : "Starting…") :
+                capture == null ? "Capture" : "Capture on");
+    }
+
+    private void showTabletFormats() {
+        if (tabletTake || requestingScreen) return;
+        String[] formats = {"Video + stereo audio · MP4", "Stereo audio only · WAV"};
+        new AlertDialog.Builder(this).setTitle("Record on tablet").setItems(formats, (dialog, choice) -> {
+            if (choice == 0) requestTabletVideo();
+            else beginTabletWav();
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void requestTabletVideo() {
+        if (Build.VERSION.SDK_INT < 29) { notice("Video recording needs Android 10 or newer."); return; }
+        if (capture != null && capture.videoProfile() >= NoutCapture.RECORD) {
+            notice("Stop the browser video recording before starting a tablet video.");
+            return;
         }
+        new AlertDialog.Builder(this).setTitle("Record the NOUT screen")
+                .setMessage("The video records the display while NOUT is open. Leaving NOUT ends the take.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue", (dialog, which) -> {
+                    requestingScreen = true;
+                    updateCaptureButton();
+                    try {
+                        MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+                        Intent consent = Build.VERSION.SDK_INT >= 34
+                                ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                                : manager.createScreenCaptureIntent();
+                        startActivityForResult(consent, SCREEN_PERMISSION);
+                    } catch (RuntimeException unavailable) {
+                        finishTabletTake("Screen capture is unavailable.");
+                    }
+                }).show();
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        if (screenGrant == null) return;
+        Intent grant = screenGrant;
+        screenGrant = null;
+        beginTabletTake();
+        ResultReceiver results = new ResultReceiver(ui) {
+            @Override protected void onReceiveResult(int code, Bundle data) {
+                if (code == NoutRecordService.STARTED) tabletTakeStarted();
+                else finishTabletTake(data.getString("message"));
+            }
+        };
+        try {
+            startForegroundService(new Intent(this, NoutRecordService.class).putExtra("grant", grant)
+                    .putExtra("reply", results).putExtra("width", captureRoot.getWidth())
+                    .putExtra("height", captureRoot.getHeight()));
+        } catch (RuntimeException failure) {
+            finishTabletTake("Could not start screen recording.");
+        }
+    }
+
+    private void beginTabletWav() {
+        beginTabletTake();
+        try {
+            NoutTake.start(NoutCapture.recordingFolder(getFilesDir()), null, ui, 0, 0, 0,
+                    new NoutTake.Listener() {
+                        @Override public void started() { tabletTakeStarted(); }
+                        @Override public void finished(String message) { finishTabletTake(message); }
+                    });
+        } catch (RuntimeException failure) {
+            finishTabletTake(failure.getMessage());
+        }
+    }
+
+    private void beginTabletTake() {
+        tabletTake = true;
+        updateCaptureButton();
+    }
+
+    private void tabletTakeStarted() {
+        if (!tabletTake || isDestroyed()) return;
+        if (!started || savingTake) { stopTabletTake(); return; }
+        taking = true;
+        updateCaptureButton();
+        notice("Recording on tablet");
+    }
+
+    private void stopTabletTake() {
+        if (!tabletTake) return;
+        savingTake = true;
+        NoutTake current = NoutTake.active;
+        if (current != null) current.stop();
+        updateCaptureButton();
+    }
+
+    private void finishTabletTake(String result) {
+        requestingScreen = tabletTake = taking = savingTake = false;
+        if (isDestroyed()) return;
+        updateCaptureButton();
+        notice(result);
+        android.widget.Toast.makeText(this, result, android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void captureFrame() {
@@ -653,6 +771,12 @@ public final class NoutActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCREEN_PERMISSION) {
+            requestingScreen = false;
+            screenGrant = result == RESULT_OK ? data : null;
+            updateCaptureButton();
+            return;
+        }
         if ((request != OPEN_WAV && request != IMPORT_LIBRARY) || result != RESULT_OK || data == null) return;
         if (loading) {
             pendingImport = data;

@@ -107,6 +107,20 @@ needed. Keep the keystore private.
   during playback. NOUT increases the output buffer for heavier
   combinations of engines and shared effects.
 
+## Record on the tablet
+
+Open **Capture → Record on tablet** and choose **Video + stereo audio ·
+MP4** or **Stereo audio only · WAV**. For video, grant Android screen
+capture. The recorder captures the display while NOUT is open. Tap
+**Stop take** to finish the file.
+WAV records the app's mix at 48 kHz in stereo without screen capture.
+The MP4 uses hardware H.264 video and stereo AAC audio. Its frame rate
+depends on how quickly the tablet can draw and encode.
+
+Recordings stay on the tablet. After pairing over USB, open **Tablet
+recordings** in the browser to download finished MP4 or WAV takes.
+Select **Refresh** to see takes saved while the list was open.
+
 ## USB browser capture
 
 Connect the tablet to the computer with a USB data cable. Enable USB

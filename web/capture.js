@@ -2,7 +2,7 @@
 
 const ui = Object.fromEntries(
   ["pair", "code", "controls", "status", "transport", "monitor", "video", "wav",
-    "stop", "disconnect", "meters", "screen", "empty", "preview", "preview-pane", "record-mode"].map(id => [id, document.getElementById(id)])
+    "stop", "disconnect", "meters", "screen", "empty", "preview", "preview-pane", "record-mode", "tablet-takes", "refresh-takes", "take-list"].map(id => [id, document.getElementById(id)])
 );
 const picture = ui.screen.getContext("2d", { alpha: false });
 const VIDEO_FPS = 30;
@@ -86,7 +86,7 @@ function requestVideoMode() {
     if (profile === session.videoProfile) return;
     const response = await fetch("/video", { method: "POST", signal: session.controller.signal,
       headers: { "X-Nout-Token": session.token, "X-Nout-Video": String(profile) } });
-    if (!response.ok) throw new Error("Could not change NOUT screen capture.");
+    if (!response.ok) throw new Error(await response.text() || "Could not change NOUT screen capture.");
     session.videoProfile = profile;
   }).catch(error => {
     if (link !== session) return;
@@ -398,6 +398,8 @@ function disconnect(message) {
   picture.clearRect(0, 0, ui.screen.width, ui.screen.height);
   ui.pair.hidden = false;
   ui.controls.hidden = true;
+  ui["tablet-takes"].hidden = true;
+  ui["take-list"].replaceChildren();
   ui.code.disabled = false;
   ui.pair.querySelector("button").disabled = false;
   status(message);
@@ -429,6 +431,8 @@ async function connect(event) {
     if (!source.ok) throw new Error(await source.text() || "Capture stream unavailable");
     ui.pair.hidden = true;
     ui.controls.hidden = false;
+    ui["tablet-takes"].hidden = false;
+    if (ui["tablet-takes"].open) void refreshTakes();
     showPreview();
     status("Connected over USB");
     buttons();
@@ -456,15 +460,72 @@ async function transport() {
   }
 }
 
-function download(payload, extension) {
+function download(payload, extension, name) {
   const url = URL.createObjectURL(payload);
   const item = document.createElement("a");
   item.href = url;
-  item.download = "NOUT-" + new Date().toISOString().replace(/[:.]/g, "-") + "." + extension;
+  item.download = name || "NOUT-" + new Date().toISOString().replace(/[:.]/g, "-") + "." + extension;
   document.body.appendChild(item);
   item.click();
   item.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function tabletFiles(session, suffix = "") {
+  return fetch("/recordings" + suffix, { headers: { "X-Nout-Token": session.token },
+    cache: "no-store", signal: session.controller.signal });
+}
+
+async function refreshTakes() {
+  const session = link;
+  if (!session) return;
+  const refresh = ui["refresh-takes"];
+  refresh.disabled = true;
+  try {
+    const response = await tabletFiles(session);
+    if (!response.ok) throw new Error("Could not read tablet recordings.");
+    const files = await response.json();
+    if (link !== session) return;
+    const list = ui["take-list"];
+    list.replaceChildren();
+    if (!files.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "No finished takes on the tablet.";
+      list.appendChild(empty);
+    }
+    for (const file of files) {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.textContent = "Download " + file.name;
+      button.addEventListener("click", () => void downloadTake(file.name, button));
+      row.appendChild(button);
+      list.appendChild(row);
+    }
+  } catch (error) {
+    if (link === session) status(error.message);
+  } finally {
+    refresh.disabled = false;
+  }
+}
+
+async function downloadTake(name, button) {
+  const session = link;
+  if (!session) return;
+  button.disabled = true;
+  try {
+    const picker = window.showSaveFilePicker
+      ? await window.showSaveFilePicker({ suggestedName: name })
+      : null;
+    const response = await tabletFiles(session, "/" + encodeURIComponent(name));
+    if (!response.ok) throw new Error("Could not download this take.");
+    if (picker) await response.body.pipeTo(await picker.createWritable());
+    else download(await response.blob(), "", name);
+    if (link === session && !recorder && !wav) status("Downloaded " + name);
+  } catch (error) {
+    if (link === session && error.name !== "AbortError") status(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function startVideo() {
@@ -573,6 +634,10 @@ function stopRecording() {
   else if (wav) finishWav();
 }
 
+ui["tablet-takes"].addEventListener("toggle", () => {
+  if (ui["tablet-takes"].open) void refreshTakes();
+});
+ui["refresh-takes"].addEventListener("click", refreshTakes);
 ui.pair.addEventListener("submit", connect);
 ui.transport.addEventListener("click", transport);
 ui.monitor.addEventListener("change", () => {

@@ -3,10 +3,16 @@ package com.s3g.nout;
 import android.content.res.AssetManager;
 import android.os.SystemClock;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -16,6 +22,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -29,11 +37,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /** Opt-in, loopback-only capture. ADB supplies the wired transport to the browser. */
 final class NoutCapture implements AutoCloseable {
     static final int PORT = 37353;
     static final int AUDIO_ONLY = 0, PREVIEW = 1, RECORD = 2, MOTION = 3;
+    private static final Pattern TAKE_NAME = Pattern.compile("NOUT-[0-9]{8}-[0-9]{6}-[0-9]{3}\\.(mp4|wav)");
     private static final int QUEUE = 64;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -73,6 +83,7 @@ final class NoutCapture implements AutoCloseable {
         }
     }
 
+    private final File recordings;
     private final ServerSocket server;
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 15, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(4), task -> new Thread(task, "NOUT capture client"));
@@ -92,7 +103,11 @@ final class NoutCapture implements AutoCloseable {
     private volatile int videoProfile;
     volatile MotionStream motion;
 
-    NoutCapture(AssetManager assets, BooleanSupplier playing, Consumer<Boolean> transport) throws IOException {
+    static File recordingFolder(File files) { return new File(files, "recordings"); }
+
+    NoutCapture(AssetManager assets, File recordings, BooleanSupplier playing,
+                Consumer<Boolean> transport) throws IOException {
+        this.recordings = recordings;
         this.playing = playing;
         this.transport = transport;
         page = asset(assets, "capture/index.html");
@@ -182,6 +197,9 @@ final class NoutCapture implements AutoCloseable {
                 else if (path.equals("/style.css")) respond(out, "200 OK", style, "text/css; charset=utf-8");
                 else if (path.equals("/capture.js")) respond(out, "200 OK", app, "text/javascript; charset=utf-8");
                 else if (path.equals("/stream") && authorized(headers)) stream(client, out);
+                else if (path.equals("/recordings") && authorized(headers)) listTakes(out);
+                else if (path.startsWith("/recordings/") && authorized(headers))
+                    sendTake(out, path.substring("/recordings/".length()));
                 else respond(out, "404 Not Found", "", "text/plain");
             } else if (request[0].equals("POST") && path.equals("/pair") && origin != null) {
                 if (pair(headers.get("x-nout-code"))) respond(out, "200 OK", token, "text/plain");
@@ -190,6 +208,8 @@ final class NoutCapture implements AutoCloseable {
                 String mode = headers.getOrDefault("x-nout-video", "");
                 if (!mode.equals("0") && !mode.equals("1") && !mode.equals("2") && !mode.equals("3")) {
                     respond(out, "400 Bad Request", "", "text/plain");
+                } else if (mode.equals("3") && NoutTake.videoActive()) {
+                    respond(out, "409 Conflict", "Stop the tablet MP4 recording first.", "text/plain");
                 } else if (selectVideo(mode.charAt(0) - '0')) {
                     respond(out, "200 OK", "", "text/plain");
                 } else respond(out, "409 Conflict", "", "text/plain");
@@ -203,6 +223,34 @@ final class NoutCapture implements AutoCloseable {
             } else respond(out, "403 Forbidden", "", "text/plain");
         } catch (IOException ignored) {
             // Browser navigation, stopping capture, or losing the USB link closes the request.
+        }
+    }
+
+    private void listTakes(DataOutputStream out) throws IOException {
+        JSONArray result = new JSONArray();
+        File[] files = recordings.listFiles(file -> file.isFile() && TAKE_NAME.matcher(file.getName()).matches());
+        if (files != null) {
+            Arrays.sort(files, Comparator.comparing(File::getName).reversed());
+            try {
+                for (File file : files) result.put(new JSONObject().put("name", file.getName()).put("bytes", file.length()));
+            } catch (JSONException failure) {
+                throw new IOException("Recording list unavailable", failure);
+            }
+        }
+        respond(out, "200 OK", result.toString(), "application/json; charset=utf-8");
+    }
+
+    private void sendTake(DataOutputStream out, String name) throws IOException {
+        File file = new File(recordings, name);
+        if (!TAKE_NAME.matcher(name).matches() || !file.isFile()) {
+            respond(out, "404 Not Found", "", "text/plain");
+            return;
+        }
+        try (InputStream source = new FileInputStream(file)) {
+            headers(out, "200 OK", name.endsWith(".mp4") ? "video/mp4" : "audio/wav", file.length());
+            byte[] buffer = new byte[65_536];
+            for (int count; (count = source.read(buffer)) != -1;) out.write(buffer, 0, count);
+            out.flush();
         }
     }
 
@@ -308,7 +356,7 @@ final class NoutCapture implements AutoCloseable {
         out.write(body);
     }
 
-    private static void headers(DataOutputStream out, String status, String type, int count) throws IOException {
+    private static void headers(DataOutputStream out, String status, String type, long count) throws IOException {
         out.writeBytes("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n");
         if (count >= 0) out.writeBytes("Content-Length: " + count + "\r\n");
         out.writeBytes("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"

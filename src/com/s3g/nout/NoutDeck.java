@@ -100,7 +100,10 @@ final class NoutDeck extends View {
         }
         for (int head = 0; head < NoutEngine.COUNT; head++) if (head != panel.selectedHead) drawHead(canvas, head);
         drawHead(canvas, panel.selectedHead);
-        if (panel.audio.playing) postInvalidateDelayed(32);
+        if (panel.audio.playing) {
+            if (NoutTake.videoActive()) postInvalidateOnAnimation();
+            else postInvalidateDelayed(32);
+        }
     }
 
     private void drawHead(Canvas canvas, int index) {

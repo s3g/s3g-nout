@@ -62,6 +62,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 form button { background: var(--mint); color: var(--back); }
 .toggle { display: flex; align-items: center; min-height: 38px; gap: 6px; padding: 0 8px; }
 .toggle input { accent-color: var(--mint); }
+#tablet-takes { padding: 0 0 12px; }
+#tablet-takes[open] summary { margin-bottom: 8px; }
+#take-list { list-style: none; margin: 8px 0 0; padding: 0; }
+#take-list li + li { margin-top: 6px; }
 figure {
   position: relative;
   margin: 0;
