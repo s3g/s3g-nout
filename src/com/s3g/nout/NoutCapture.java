@@ -38,23 +38,14 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
-/** Opt-in, loopback-only USB audio and file transfer over ADB. */
+/** Opt-in, loopback-only USB file transfer over ADB. */
 final class NoutCapture implements AutoCloseable {
     static final int PORT = 37353;
     private static final Pattern TAKE_NAME = Pattern.compile("NOUT-[0-9]{8}-[0-9]{6}-[0-9]{3}\\.(mp4|wav)");
-    private static final int QUEUE = 64;
     private static final long MAX_WAV_BYTES = NoutWave.MAX_FRAMES * 8L + 1024 * 1024;
     private static final SecureRandom RANDOM = new SecureRandom();
-
-    private static final class AudioBlock {
-        final short[] pcm = new short[NoutEngine.BLOCK * 2];
-        long time;
-        int rate;
-    }
 
     private final File recordings, cache;
     private final NoutStore store;
@@ -64,28 +55,21 @@ final class NoutCapture implements AutoCloseable {
             new ArrayBlockingQueue<>(4), task -> new Thread(task, "NOUT capture client"));
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final byte[] page, style, app;
-    private final BooleanSupplier playing;
-    private final AudioBlock[] audio = new AudioBlock[QUEUE];
     private final String token = UUID.randomUUID().toString();
     final String code = String.format(Locale.ROOT, "%08d", RANDOM.nextInt(100_000_000));
     private long pairAfter;
-    private volatile Socket viewer;
     private volatile boolean closed;
-    private volatile long produced, consumed;
-    private volatile int drops;
 
     static File recordingFolder(File files) { return new File(files, "recordings"); }
 
     NoutCapture(AssetManager assets, File recordings, File cache,
-                NoutStore store, BooleanSupplier playing) throws IOException {
+                NoutStore store) throws IOException {
         this.recordings = recordings;
         this.cache = cache;
         this.store = store;
-        this.playing = playing;
         page = asset(assets, "capture/index.html");
         style = asset(assets, "capture/style.css");
         app = asset(assets, "capture/capture.js");
-        for (int i = 0; i < audio.length; i++) audio[i] = new AudioBlock();
         server = new ServerSocket();
         try {
             server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), 4);
@@ -94,18 +78,6 @@ final class NoutCapture implements AutoCloseable {
             throw failure;
         }
         new Thread(this::accept, "NOUT capture listener").start();
-    }
-
-    // Producer on NOUT's audio thread. Congested or disconnected clients can never wait on it.
-    void audio(short[] pcm, int rate, long time) {
-        if (viewer == null) return;
-        long next = produced;
-        if (next - consumed >= QUEUE) { drops++; return; }
-        AudioBlock block = audio[(int) (next & (QUEUE - 1))];
-        System.arraycopy(pcm, 0, block.pcm, 0, pcm.length);
-        block.time = time;
-        block.rate = rate;
-        produced = next + 1;
     }
 
     private void accept() {
@@ -154,11 +126,10 @@ final class NoutCapture implements AutoCloseable {
                 if (path.equals("/")) respond(out, "200 OK", page, "text/html; charset=utf-8");
                 else if (path.equals("/style.css")) respond(out, "200 OK", style, "text/css; charset=utf-8");
                 else if (path.equals("/capture.js")) respond(out, "200 OK", app, "text/javascript; charset=utf-8");
-                else if (path.equals("/session") || path.equals("/stream") || path.equals("/recordings") ||
+                else if (path.equals("/session") || path.equals("/recordings") ||
                         path.startsWith("/recordings/")) {
                     if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");
                     else if (path.equals("/session")) respond(out, "200 OK", "", "text/plain");
-                    else if (path.equals("/stream")) stream(client, out);
                     else if (path.equals("/recordings")) listTakes(out);
                     else sendTake(out, path.substring("/recordings/".length()));
                 } else respond(out, "404 Not Found", "", "text/plain");
@@ -276,63 +247,6 @@ final class NoutCapture implements AutoCloseable {
     private static boolean equal(String expected, String supplied) {
         return supplied != null && MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
                 supplied.getBytes(StandardCharsets.US_ASCII));
-    }
-
-    private synchronized boolean start(Socket client) {
-        if (closed || viewer != null) return false;
-        consumed = produced;
-        drops = 0;
-        viewer = client;
-        return true;
-    }
-
-    private void stream(Socket client, DataOutputStream out) throws IOException {
-        if (!start(client)) {
-            respond(out, "409 Conflict", "Close the other capture page first.", "text/plain");
-            return;
-        }
-        try {
-            headers(out, "200 OK", "application/octet-stream", -1);
-            out.flush();
-            byte[] pcm = new byte[NoutEngine.BLOCK * 4];
-            long statusAt = -1000;
-            while (!closed && viewer == client) {
-                boolean sentData = false;
-                for (int batch = 0; batch < 8 && consumed < produced; batch++) {
-                    long index = consumed;
-                    AudioBlock block = audio[(int) (index & (QUEUE - 1))];
-                    for (int i = 0; i < block.pcm.length; i++) {
-                        short value = block.pcm[i];
-                        pcm[2 * i] = (byte) value;
-                        pcm[2 * i + 1] = (byte) (value >>> 8);
-                    }
-                    int rate = block.rate;
-                    long time = block.time;
-                    consumed = index + 1;
-                    packet(out, 'A', rate, time, pcm);
-                    sentData = true;
-                }
-                long now = SystemClock.elapsedRealtime();
-                if (now - statusAt >= 500) {
-                    packet(out, 'S', playing.getAsBoolean() ? 1 : 0, now,
-                            Integer.toString(drops).getBytes(StandardCharsets.US_ASCII));
-                    statusAt = now;
-                    sentData = true;
-                }
-                if (sentData) out.flush();
-                else LockSupport.parkNanos(3_000_000);
-            }
-        } finally {
-            synchronized (this) { viewer = null; }
-        }
-    }
-
-    private static void packet(DataOutputStream out, int type, int aux, long time, byte[] body) throws IOException {
-        out.writeByte(type);
-        out.writeInt(body.length);
-        out.writeInt(aux);
-        out.writeLong(time);
-        out.write(body);
     }
 
     private static void headers(DataOutputStream out, String status, String type, long count) throws IOException {

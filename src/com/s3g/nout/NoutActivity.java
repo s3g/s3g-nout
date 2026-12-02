@@ -252,14 +252,13 @@ public final class NoutActivity extends Activity {
         captureWorker.execute(() -> {
             try {
                 NoutCapture server = new NoutCapture(getAssets(), NoutCapture.recordingFolder(getFilesDir()),
-                        getCacheDir(), store, () -> audio.playing || audio.active);
+                        getCacheDir(), store);
                 ui.post(() -> {
                     if (isDestroyed() || request != captureRequest) {
                         server.close();
                         return;
                     }
                     capture = server;
-                    audio.capture = server;
                     captureStarting = false;
                     updateCaptureButton();
                     if (started) showCaptureCode();
@@ -269,14 +268,14 @@ public final class NoutActivity extends Activity {
                     if (request != captureRequest || isDestroyed()) return;
                     captureStarting = false;
                     updateCaptureButton();
-                    notice("USB capture could not start: " + failure.getMessage());
+                    notice("USB sharing could not start: " + failure.getMessage());
                 });
             }
         });
     }
 
     private void showCaptureCode() {
-        captureDialog = new AlertDialog.Builder(this).setTitle("USB capture on")
+        captureDialog = new AlertDialog.Builder(this).setTitle("USB sharing on")
                 .setMessage("Pairing code " + capture.code + "\n\nOpen NOUT USB on your computer. This browser stays paired until sharing ends.")
                 .setNeutralButton("Stop sharing", (dialog, which) -> stopCapture())
                 .setNegativeButton("Record on tablet", (dialog, which) -> showTabletFormats())
@@ -288,7 +287,6 @@ public final class NoutActivity extends Activity {
         captureRequest++;
         captureStarting = false;
         dismissCaptureDialog();
-        audio.capture = null;
         if (capture != null) {
             capture.close();
             capture = null;

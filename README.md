@@ -131,7 +131,7 @@ Recordings stay on the tablet. After pairing over USB, open **Tablet
 recordings** in the browser to download finished MP4 or WAV takes.
 Select **Refresh** to see takes saved while the list was open.
 
-## USB audio and file transfer
+## USB file transfer
 
 Connect the tablet with a USB data cable and enable USB debugging. In NOUT
 tap **Capture → Enable**. On the computer, run the launcher with Python 3
@@ -147,22 +147,10 @@ Use **Stop sharing** in NOUT to end the session. Closing the app also
 ends it. **Forget pairing** removes the saved pairing from the browser.
 Use `python3 scripts/usb-capture.py --close` to remove the ADB forward.
 
-- **Monitor on computer** plays the stereo mix over USB while NOUT is
-  playing. Leave it off to use the page for transfers alone.
 - **Tablet recordings** downloads completed MP4 and WAV takes.
 - **Sample library** sends one or more WAV files to the tablet's Library.
   Uploads accept the same mono and stereo WAV formats and duration limits
   as the app's file picker. Load a new sample onto a ring from **Library**.
-
-### Live input in Max on macOS
-
-Create a two-channel virtual device named **NOUT** in Loopback and add
-the capture browser as its application source. Enable **Monitor on
-computer** on the USB capture page. In Max, open **Options → Audio
-Status**, choose **Core Audio**, and select **NOUT** as the input device.
-Use `adc~ 1 2` in the patch. Set Max's output to the physical interface
-or speakers. This route carries all audio from the selected browser.
-See the [Loopback setup guide](https://rogueamoeba.com/support/manuals/loopback/).
 
 ## SM-T700 and Audiohub 2×4
 

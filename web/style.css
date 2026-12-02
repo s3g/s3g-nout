@@ -28,15 +28,15 @@ h1, h2, p { margin: 0; }
 h1 { font-size: 21px; letter-spacing: .12em; font-weight: 500; }
 h1 span { font-size: 13px; letter-spacing: 0; }
 h2 { font-size: 15px; font-weight: 600; }
-h1 span, #connection, .hint, #audio-status, .feedback { color: var(--muted); }
+h1 span, #connection, .hint, .feedback { color: var(--muted); }
 #forget { margin-left: auto; }
-#pair, .monitor-panel, .section-line {
+#pair, .section-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
 }
-#pair, .monitor-panel { padding: 14px 0; }
+#pair, #controls { padding: 14px 0; }
 .transfers {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -66,8 +66,6 @@ button:enabled:hover, ::file-selector-button:hover { border-color: var(--mint); 
 button:disabled { opacity: .45; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 form button { background: var(--mint); color: var(--back); }
-.toggle { display: flex; align-items: center; gap: 8px; min-height: 36px; }
-.toggle input { accent-color: var(--mint); }
 ul { list-style: none; margin: 10px 0 0; padding: 0; }
 li + li { margin-top: 6px; }
 li button { text-align: left; width: 100%; overflow-wrap: anywhere; }

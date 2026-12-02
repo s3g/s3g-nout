@@ -8,7 +8,6 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.os.Process;
-import android.os.SystemClock;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -24,7 +23,6 @@ final class NoutAudio {
     private volatile boolean closed;
     volatile boolean playing, active;
     private volatile int auditionMask;
-    volatile NoutCapture capture;
     volatile int outputRate, bufferFrames, underruns;
     volatile boolean fast;
     volatile String error = "";
@@ -114,16 +112,13 @@ final class NoutAudio {
                         }
                     }
                     engine.render(buffer, playing, auditionMask);
-                    NoutCapture session = capture;
                     NoutTake take = NoutTake.active;
                     long takeStamp = take == null ? 0 : NoutTake.timeUs();
-                    long time = session == null ? 0 : SystemClock.elapsedRealtime();
                     for (int written = 0; written < buffer.length && !closed;) {
                         int result = track.write(buffer, written, buffer.length - written, AudioTrack.WRITE_BLOCKING);
                         if (result <= 0) throw new IOException("Audio output disconnected");
                         written += result;
                     }
-                    if (session != null && !closed) session.audio(buffer, outputRate, time);
                     if (take != null && !closed) take.audio(buffer, outputRate, takeStamp);
                     if (++blocks % 25 == 0) underruns = track.getUnderrunCount();
                 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open NOUT's browser controls over the connected Android USB device."""
+"""Open NOUT's file transfer page over the connected Android USB device."""
 
 import argparse
 import shutil

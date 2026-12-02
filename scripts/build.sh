@@ -4,8 +4,8 @@ set -euo pipefail
 APP_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 BUILD_DIR="$APP_DIR/build"
 APK_NAME=s3g-nout.apk
-VERSION_CODE=16
-VERSION_NAME=0.16
+VERSION_CODE=17
+VERSION_NAME=0.17
 MIN_SDK=26
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
