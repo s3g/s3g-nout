@@ -4,6 +4,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
@@ -15,6 +16,7 @@ final class NoutDeck extends View {
     private static final double TURN = 2 * Math.PI;
     private final NoutActivity panel;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF arc = new RectF();
     private final Path[] waves = new Path[NoutEngine.COUNT];
     private final SparseArray<Drag> touches = new SparseArray<>();
     private float half, width;
@@ -129,19 +131,127 @@ final class NoutDeck extends View {
         float angle = blendAngles(firstAngle, secondAngle, blend);
         float x = x(radius(position), angle), y = y(radius(position), angle);
         boolean audible = panel.headAudible(index);
+        drawEngine(canvas, head, index, position, angle, selected, audible);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(audible ? (selected ? 0xffb1f4da : 0xff93a7aa) : 0xff526467);
-        canvas.drawCircle(x, y, (selected ? 12 : 9.5f) * unit, paint);
+        float size = (selected ? 11 : 9) * unit;
+        canvas.drawRect(x - size, y - size, x + size, y + size, paint);
         if (touch != null) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setColor(0xffb1f4da);
-            canvas.drawCircle(x, y, (selected ? 16 : 14) * unit, paint);
+            float edge = size + 3.5f * unit;
+            canvas.drawRect(x - edge, y - edge, x + edge, y + edge, paint);
             paint.setStyle(Paint.Style.FILL);
         }
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(11 * unit);
         paint.setColor(Color.rgb(14, 25, 28));
         canvas.drawText(HEAD_LABELS[index], x, y - (paint.ascent() + paint.descent()) / 2, paint);
+    }
+
+    private void drawEngine(Canvas canvas, NoutEngine.Head head, int index, float layer, float angle,
+                            boolean selected, boolean audible) {
+        float ring = radius(layer);
+        int ink = selected ? NoutActivity.ACTIVE : NoutActivity.MUTED;
+        int alpha = audible ? (selected ? 235 : 157) : 82;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setColor(ink);
+        paint.setStrokeWidth(unit);
+        paint.setAlpha(alpha);
+        switch (panel.engineMode(index)) {
+            case LOOP:
+                float sign = panel.reverseHead(index) ? -1 : 1;
+                drawArc(canvas, ring, (angle - sign * .080f) * 360 - (sign < 0 ? 19 : 0), 19);
+                if (selected) drawSeam(canvas, ring, Math.round(layer));
+                break;
+            case GRAINS:
+                for (int j = 0; j < 3; j++) {
+                    float at = angle - .042f - j * .012f;
+                    canvas.drawCircle(x(ring + (j % 2 == 0 ? 4 : -3) * unit, at),
+                            y(ring + (j % 2 == 0 ? 4 : -3) * unit, at), (2 + j % 2) * unit, paint);
+                }
+                if (selected && audible && panel.audio.playing) {
+                    for (int i = 0; i < head.visual.grains.length(); i++) {
+                        long mark = head.visual.grains.get(i);
+                        if (mark == 0) continue;
+                        drawGrain(canvas, mark, false);
+                        if (NoutHeadVisual.grainBlends(mark)) drawGrain(canvas, mark, true);
+                    }
+                }
+                break;
+            case WAVESETS:
+                drawArc(canvas, ring - 5 * unit, (angle - .067f) * 360, 18);
+                for (int j = 0; j < 4; j++) tick(canvas, ring - 5 * unit, angle - .067f + .016f * j, 3 * unit);
+                if (selected && audible && panel.audio.playing) drawWavesets(canvas, head.visual.waves);
+                break;
+            case FORMANT:
+                int data = head.visual.formant;
+                boolean fallback = selected && panel.audio.playing && data != 0 && NoutHeadVisual.voiced(data) == 0;
+                float spacing = fallback ? .024f : .015f;
+                for (int j = 0; j < 4; j++) {
+                    float at = angle - .038f - spacing * j;
+                    if (fallback) {
+                        paint.setStyle(Paint.Style.FILL);
+                        canvas.drawCircle(x(ring, at), y(ring, at), 1.3f * unit, paint);
+                    } else tick(canvas, ring, at, (j % 2 == 0 ? 5 : 3) * unit);
+                }
+                break;
+        }
+    }
+
+    private void drawSeam(Canvas canvas, float ring, int layer) {
+        NoutWave.Sample sample = panel.sources[layer];
+        float width = Math.min(.25f, sample.rate * panel.loopJoin() * .001f / sample.frames);
+        if (width == 0) return;
+        paint.setColor(COLORS[layer]);
+        paint.setAlpha(225);
+        paint.setStrokeWidth(2.6f * unit);
+        drawArc(canvas, ring + 5 * unit, 360 - width / (1 - width) * 360, width / (1 - width) * 360);
+        tick(canvas, ring + 5 * unit, 0, 3 * unit);
+        paint.setStrokeWidth(unit);
+    }
+
+    private void drawGrain(Canvas canvas, long mark, boolean outer) {
+        int layer = NoutHeadVisual.grainRing(mark, outer);
+        float phase = NoutHeadVisual.grainPhase(mark, outer);
+        float strength = NoutHeadVisual.grainStrength(mark);
+        float r = radius(layer) + NoutHeadVisual.grainPan(mark) * 5 * unit;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(COLORS[layer]);
+        paint.setAlpha((int) (64 + 175 * strength));
+        canvas.drawCircle(x(r, phase), y(r, phase), (1.3f + 2.9f * strength) * unit, paint);
+    }
+
+    private void drawWavesets(Canvas canvas, long visual) {
+        if (visual == 0) return;
+        int layer = NoutHeadVisual.waveRing(visual), detail = NoutHeadVisual.waveDetail(visual);
+        NoutWave.Sample sample = panel.sources[layer];
+        NoutWavesets.Map[] maps = sample.wavesets;
+        if (maps == null || detail >= maps.length) return;
+        NoutWavesets.Map map = maps[detail];
+        int count = NoutHeadVisual.waveCount(visual), first = NoutHeadVisual.waveFirst(visual);
+        if (count == 0 || count > map.cycles || first >= map.cycles) return;
+        paint.setColor(COLORS[layer]);
+        paint.setAlpha(220);
+        float r = radius(layer) + 4 * unit;
+        for (int i = 0; i < count; i++) {
+            int cycle = (first + i) % map.cycles;
+            float begin = map.crossing[cycle] / sample.frames;
+            float end = map.crossing[cycle + 1] / sample.frames;
+            paint.setStrokeWidth((cycle == NoutHeadVisual.waveCurrent(visual) ? 3.2f : 1f) * unit);
+            drawArc(canvas, r, begin * 360, (end - begin) * 360);
+            tick(canvas, r, begin, 2.6f * unit);
+        }
+        paint.setStrokeWidth(unit);
+    }
+
+    private void drawArc(Canvas canvas, float r, float start, float extent) {
+        arc.set(half - r, half - r, half + r, half + r);
+        canvas.drawArc(arc, start - 90, extent, false, paint);
+    }
+
+    private void tick(Canvas canvas, float r, float angle, float size) {
+        canvas.drawLine(x(r - size, angle), y(r - size, angle), x(r + size, angle), y(r + size, angle), paint);
     }
 
     private static float blendAngles(float first, float second, float blend) {

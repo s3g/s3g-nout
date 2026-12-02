@@ -128,6 +128,12 @@ final class NoutWavesets {
 
         double position() { return position; }
 
+        long visual(int ring) {
+            if (seek || map == null || map.cycles == 0) return 0;
+            int first = direction > 0 ? base : cycle(group - 1);
+            return NoutHeadVisual.wave(first, current, group, repeat + 1, active.waveRepeats, active.waveDetail, ring);
+        }
+
         void tick(NoutWave.Sample sample, NoutPlayback.Settings settings, double phase, double step, int renderRate) {
             int sign = step < 0 ? -1 : 1;
             double increment = Math.abs(step);

@@ -67,11 +67,12 @@ final class NoutAudio {
                 outputRate = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC);
                 if (outputRate < 8_000) outputRate = 48_000;
                 int compactFrames = compactBuffer(outputRate);
-                track = openTrack(outputRate, Math.max(compactFrames, outputRate / 12));
+                int capacity = Math.max(compactFrames, outputRate / 10);
+                track = openTrack(outputRate, capacity);
                 engine.prepare(track.getSampleRate());
                 outputRate = track.getSampleRate();
-                boolean dense = engine.needsExtraBuffer();
-                if (!dense) track.setBufferSizeInFrames(compactFrames);
+                int requested = engine.playbackBufferFrames(compactFrames, outputRate);
+                track.setBufferSizeInFrames(requested);
                 bufferFrames = track.getBufferSizeInFrames();
                 fast = track.getPerformanceMode() == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY;
                 underruns = 0;
@@ -81,11 +82,14 @@ final class NoutAudio {
                 int blocks = 0;
                 while (playing && !closed) {
                     drainCommands();
-                    if (!dense && engine.needsExtraBuffer()) {
-                        // Allow headroom for simultaneous cycle and formant readers.
-                        track.setBufferSizeInFrames(track.getBufferCapacityInFrames());
-                        bufferFrames = track.getBufferSizeInFrames();
-                        dense = true;
+                    if (requested < capacity) {
+                        int next = engine.playbackBufferFrames(compactFrames, outputRate);
+                        // Grow the live buffer for heavier scenes. Reopening transport can shrink it.
+                        if (next > requested) {
+                            track.setBufferSizeInFrames(Math.min(next, capacity));
+                            bufferFrames = track.getBufferSizeInFrames();
+                            requested = next;
+                        }
                     }
                     engine.render(buffer);
                     for (int written = 0; written < buffer.length && playing && !closed;) {

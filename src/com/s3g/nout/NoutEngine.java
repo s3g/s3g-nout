@@ -67,6 +67,7 @@ final class NoutEngine {
         int motionAuditionWait;
         final NoutPlayback events;
         final NoutPlayback audition;
+        final NoutHeadVisual visual;
         final NoutWavesets.Reader[] waves = new NoutWavesets.Reader[COUNT];
         final NoutFormant.Reader[] formants = new NoutFormant.Reader[COUNT];
         final NoutFormant.Controls formant = new NoutFormant.Controls();
@@ -83,6 +84,7 @@ final class NoutEngine {
         Head(int index) {
             level = amplitude(defaultHeadDb(index));
             events = new NoutPlayback(5, 1871 + index * 1217);
+            visual = new NoutHeadVisual(events.voices.length);
             audition = new NoutPlayback(4, 2211 + index * 217);
             for (int ring = 0; ring < COUNT; ring++) {
                 int seed = 6823 + index * 493 + ring * 1301;
@@ -106,7 +108,9 @@ final class NoutEngine {
     private final float[] sourceGain = {1, 1, 1, 1};
     private final float[] sourceTarget = {1, 1, 1, 1};
     private final float[] sourceStep = new float[COUNT];
-    private final float[] mix = new float[BLOCK * 2];
+    private final float[] mix = new float[BLOCK * 2], routedMix = new float[BLOCK * 2];
+    private float[] headMix = mix;
+    private final NoutEffects effects = new NoutEffects();
     private int sampleRate, seekFrames;
     private float clockSlew, spatialSlew;
     private float outputTarget = amplitude(OUTPUT_DEFAULT_DB);
@@ -130,17 +134,20 @@ final class NoutEngine {
         prepare(48_000);
     }
 
-    boolean needsExtraBuffer() {
-        int load = 0;
+    int playbackBufferFrames(int compact, int rate) {
+        int load = effects.processingWeight();
         for (Head head : heads) {
             if (head.settings.mode == NoutPlayback.Mode.FORMANT) load += 2;
             if (head.settings.mode == NoutPlayback.Mode.WAVESETS) load++;
         }
-        return load >= 3;
+        if (load >= 6) return Math.max(compact, rate / 10);
+        if (load >= 3) return Math.max(compact, rate / 12);
+        return compact;
     }
 
     void prepare(int rate) {
         sampleRate = rate;
+        effects.prepare(rate);
         seekFrames = Math.max(1, rate / 125);
         clockSlew = 220f / rate;
         spatialSlew = 160f / rate;
@@ -192,6 +199,8 @@ final class NoutEngine {
         head.seekRemaining = head.previewRemaining = 0;
         head.handAngle = -1;
         head.formantMask = 0;
+        head.visual.waves = 0;
+        head.visual.formant = 0;
         head.grainCuePending = head.waveHandSeek = false;
         head.events.reset();
         head.audition.reset();
@@ -319,6 +328,9 @@ final class NoutEngine {
         head.loop = enabled;
     }
 
+    void setEffects(NoutEffects.Settings settings) { effects.set(settings); }
+    float fxPeak(boolean reverb) { return reverb ? effects.reverbPeak : effects.delayPeak; }
+
     void render(short[] output) {
         Arrays.fill(mix, 0);
         for (int ring = 0; ring < COUNT; ring++) {
@@ -334,7 +346,15 @@ final class NoutEngine {
         duckStep = (duck - duckStart) / BLOCK;
         boolean anySolo = false;
         for (Head head : heads) anySolo |= head.solo;
-        for (Head head : heads) renderHead(head, anySolo);
+        effects.begin();
+        for (int index = 0; index < heads.length; index++) {
+            boolean routed = effects.route(index);
+            headMix = routed ? routedMix : mix;
+            if (routed) Arrays.fill(routedMix, 0);
+            renderHead(heads[index], anySolo);
+            if (routed) effects.route(index, routedMix, mix);
+        }
+        effects.mix(mix);
         System.arraycopy(sourceTarget, 0, sourceGain, 0, COUNT);
         for (int i = 0; i < output.length; i += 2) {
             outputGain += (outputTarget - outputGain) * clockSlew;
@@ -460,6 +480,14 @@ final class NoutEngine {
         }
         head.radius = radius;
         publish(head);
+        int ring = Math.round(radius);
+        if (head.mode == NoutPlayback.Mode.GRAINS) {
+            head.visual.publishGrains(head.events);
+        } else if (head.mode == NoutPlayback.Mode.WAVESETS) {
+            head.visual.waves = (head.waveMask & (1 << ring)) == 0 ? 0 : head.waves[ring].visual(ring);
+        } else if (head.mode == NoutPlayback.Mode.FORMANT) {
+            head.visual.formant = (head.formantMask & (1 << ring)) == 0 ? 0 : head.formants[ring].visual;
+        }
     }
 
     private void renderMotionAudition(Head head, float radius, float angle) {
@@ -523,8 +551,8 @@ final class NoutEngine {
                 waveAdvance[ring] * speed, sampleRate);
         head.phase[ring] = reader.position();
         gain *= sourceGain[ring] + sourceStep[ring] * (destination / 2);
-        mix[destination] += reader.left * gain * head.panLeft;
-        mix[destination + 1] += reader.right * gain * head.panRight;
+        headMix[destination] += reader.left * gain * head.panLeft;
+        headMix[destination + 1] += reader.right * gain * head.panRight;
     }
 
     private void renderFormant(Head head, float radius, float gain, int destination) {
@@ -544,8 +572,8 @@ final class NoutEngine {
         if ((head.formantMask & (1 << ring)) == 0) reader.reset();
         reader.tick(samples[ring], head.phase[ring], head.formant);
         gain *= sourceGain[ring] + sourceStep[ring] * (destination / 2);
-        mix[destination] += reader.left * gain * head.panLeft;
-        mix[destination + 1] += reader.right * gain * head.panRight;
+        headMix[destination] += reader.left * gain * head.panLeft;
+        headMix[destination + 1] += reader.right * gain * head.panRight;
     }
 
     private void readLoopTap(Head head, int ring, float gain, float fade, int destination) {
@@ -634,8 +662,8 @@ final class NoutEngine {
             float duckAmount = duckStart + duckStep * frame;
             gain *= 1 - duckAmount * (4 * t * (1 - t));
         }
-        mix[destination] += l * gain * left;
-        mix[destination + 1] += r * gain * right;
+        headMix[destination] += l * gain * left;
+        headMix[destination + 1] += r * gain * right;
     }
 
     private static double wrap(double phase) {

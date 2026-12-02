@@ -176,6 +176,7 @@ final class NoutFormant {
         private float period, pitch, shift, tune, frequency, rough, sub, jitter, interval = 1;
         private int rng;
         float left, right;
+        int visual;
 
         Reader(int seed) {
             rng = seed;
@@ -186,6 +187,7 @@ final class NoutFormant {
             source = null;
             remaining = subPhase = subStep = 0;
             jitter = 0;
+            visual = 0;
             for (Grain grain : grains) grain.remaining = 0;
         }
 
@@ -256,6 +258,7 @@ final class NoutFormant {
             float free = sample.rate * pitch / period;
             float hz = Math.max(20f, Math.min(4800f, free + (frequency - free) * tune * voiced));
             interval = control.rate / hz;
+            visual = NoutHeadVisual.formant(voiced > 0 ? sample.rate / actual : 0, hz, voiced);
             if (rough > .0001f) {
                 rng = rng * 1664525 + 1013904223;
                 float target = (rng >>> 8) / 8388608f - 1;

@@ -16,7 +16,7 @@ import java.util.function.IntFunction;
 
 /** Pages in the right-hand square. The deck and transport remain mounted. */
 final class NoutPanels extends LinearLayout {
-    private static final String[] TABS = {"Deck", "Mixer", "Engine"};
+    private static final String[] TABS = {"Deck", "Mixer", "Engine", "FX"};
     private static final String[] ENGINES = {"Loop", "Grains", "Wavesets", "Formant"};
     // ID 2 belonged to Cutups in older drafts.
     private static final int WAVESETS_ID = 3, FORMANT_ID = 4;
@@ -40,6 +40,15 @@ final class NoutPanels extends LinearLayout {
     private final Control formantSmooth, formantRough, formantSub;
     private int joinMs, seamDuck;
     private int activeTab;
+    private final NoutInspector inspector;
+    private final NoutEffects.Settings effectSettings = new NoutEffects.Settings();
+    private final LinearLayout[] effectPages = new LinearLayout[4];
+    private final Button[] effectTabs = new Button[4];
+    private final Button[] colorHeads = new Button[NoutEngine.COUNT];
+    private Control colorTone, colorDrive;
+    private Button reverbType;
+    private TextView delayMeter, reverbMeter;
+    private int effectTab;
 
     NoutPanels(NoutActivity owner, SharedPreferences prefs, LinearLayout deckControls) {
         super(owner);
@@ -65,6 +74,8 @@ final class NoutPanels extends LinearLayout {
         addPage(content, 0, deckControls);
         addPage(content, 1, mixer);
         addPage(content, 2, engines);
+        LinearLayout effects = owner.column();
+        addPage(content, 3, effects);
 
         for (int index = 0; index < NoutEngine.COUNT; index++) {
             load(index);
@@ -94,6 +105,10 @@ final class NoutPanels extends LinearLayout {
             owner.distribute(choices, engineChoices[index]);
         }
         engines.addView(choices, choiceParams);
+        inspector = new NoutInspector(owner, this);
+        LayoutParams inspectParams = new LayoutParams(-1, owner.dp(104));
+        inspectParams.bottomMargin = owner.dp(10);
+        engines.addView(inspector, inspectParams);
         grainsPage = owner.column();
         engines.addView(grainsPage);
         LinearLayout envelope = faderRow(grainsPage);
@@ -187,8 +202,164 @@ final class NoutPanels extends LinearLayout {
         });
         formantFreeze.setContentDescription("Freeze Formant position");
         formantPage.addView(formantFreeze, new LayoutParams(-1, owner.dp(44)));
+        buildEffects(effects);
         activate(0);
         refresh();
+    }
+
+    NoutPlayback.Mode engineMode(int head) { return settings[head].mode; }
+    int loopJoin() { return joinMs; }
+    int seamDuck() { return seamDuck; }
+
+    void refreshInspector() {
+        if (activeTab == 2) inspector.invalidate();
+        if (activeTab == 3 && effectTab < 2) {
+            boolean reverb = effectTab == 1;
+            TextView meter = reverb ? reverbMeter : delayMeter;
+            float peak = owner.audio.playing ? owner.audio.engine.fxPeak(reverb) : 0;
+            String value = peak < .000031f ? "Return —"
+                    : "Return " + Math.round(20 * Math.log10(peak)) + " dBFS";
+            if (!value.contentEquals(meter.getText())) meter.setText(value);
+        }
+    }
+
+    private void buildEffects(LinearLayout root) {
+        final String[] names = {"Delay", "Reverb", "Color", "Tape"};
+        LinearLayout strips = owner.row();
+        root.addView(strips);
+        for (int i = 0; i < names.length; i++) {
+            final int page = i;
+            effectTabs[i] = owner.button(names[i], () -> activateEffect(page));
+            owner.distribute(strips, effectTabs[i]);
+        }
+        for (int i = 0; i < names.length; i++) {
+            effectPages[i] = owner.column();
+            LayoutParams page = new LayoutParams(-1, -2);
+            page.topMargin = owner.dp(12);
+            root.addView(effectPages[i], page);
+        }
+        LinearLayout delay = effectPages[0], room = effectPages[1], color = effectPages[2], tape = effectPages[3];
+        addSends(delay, "Delay", "fxDelaySend", effectSettings.delay);
+        LinearLayout timing = faderRow(delay);
+        effect(faderColumn(timing), "Time", "Delay time", "fxDelayTime", 1, 750, effectSettings.delayTime,
+                value -> value + " ms", value -> effectSettings.delayTime = value);
+        percent(faderColumn(timing), "Feedback", "Delay feedback", "fxFeedback", 90, effectSettings.feedback,
+                value -> effectSettings.feedback = value);
+        LinearLayout echo = faderRow(delay);
+        percent(faderColumn(echo), "Ping-pong", "Delay ping-pong", "fxPingPong", 100, effectSettings.pingPong,
+                value -> effectSettings.pingPong = value);
+        percent(faderColumn(echo), "Return", "Delay return", "fxDelayReturn", 100, effectSettings.delayReturn,
+                value -> effectSettings.delayReturn = value);
+        delayMeter = owner.label("Return —", 12, NoutActivity.MUTED);
+        delay.addView(delayMeter, new LayoutParams(-1, owner.dp(25)));
+
+        addSends(room, "Reverb", "fxReverbSend", effectSettings.reverb);
+        effectSettings.algorithm = Math.min(1, Math.max(0, prefs.getInt("fxReverbType", NoutEffects.ROOM)));
+        reverbType = owner.button("", () -> {
+            effectSettings.algorithm = 1 - effectSettings.algorithm;
+            saveEffect("fxReverbType", effectSettings.algorithm);
+            refreshEffect();
+        });
+        room.addView(reverbType, new LayoutParams(-1, owner.dp(39)));
+        LinearLayout tail = faderRow(room);
+        effect(faderColumn(tail), "Decay", "Reverb decay", "fxDecay", 2, 200, effectSettings.decay,
+                value -> (value / 10) + "." + (value % 10) + " s", value -> effectSettings.decay = value);
+        effect(faderColumn(tail), "Predelay", "Reverb predelay", "fxPredelay", 0, 200, effectSettings.predelay,
+                value -> value + " ms", value -> effectSettings.predelay = value);
+        LinearLayout damp = faderRow(room);
+        effect(faderColumn(damp), "Damping", "Reverb damping", "fxDamp", 500, 12000, effectSettings.damping,
+                value -> value + " Hz", value -> effectSettings.damping = value);
+        percent(faderColumn(damp), "Return", "Reverb return", "fxReverbReturn", 100,
+                effectSettings.reverbReturn, value -> effectSettings.reverbReturn = value);
+        reverbMeter = owner.label("Return —", 12, NoutActivity.MUTED);
+        room.addView(reverbMeter, new LayoutParams(-1, owner.dp(25)));
+
+        LinearLayout heads = faderRow(color);
+        for (int i = 0; i < colorHeads.length; i++) {
+            final int index = i;
+            effectSettings.tone[i] = bounded("fxTone", i, 0, -100, 100);
+            effectSettings.drive[i] = bounded("fxDrive", i, 0, 0, 100);
+            colorHeads[i] = owner.button(headName(i), () -> owner.selectHead(index));
+            owner.distribute(heads, colorHeads[i]);
+        }
+        LinearLayout shaping = faderRow(color);
+        colorTone = new Control(faderColumn(shaping), "Tone", "Head tone", -100, 100,
+                value -> value == 0 ? "Flat" : value + "%", value -> {
+                    effectSettings.tone[owner.selectedHead] = value;
+                    saveEffect("fxTone" + owner.selectedHead, value);
+                });
+        colorDrive = new Control(faderColumn(shaping), "Drive", "Head drive", 0, 100,
+                value -> value + "%", value -> {
+                    effectSettings.drive[owner.selectedHead] = value;
+                    saveEffect("fxDrive" + owner.selectedHead, value);
+                });
+
+        LinearLayout wear = faderRow(tape);
+        percent(faderColumn(wear), "Age", "Tape age", "fxTapeAge", 100, effectSettings.tapeAge,
+                value -> effectSettings.tapeAge = value);
+        percent(faderColumn(wear), "Wow", "Tape wow", "fxTapeWow", 100, effectSettings.tapeWow,
+                value -> effectSettings.tapeWow = value);
+        percent(tape, "Mix", "Tape mix", "fxTapeMix", 100, effectSettings.tapeMix,
+                value -> effectSettings.tapeMix = value);
+        activateEffect(0);
+        sendEffects();
+    }
+
+    private void addSends(LinearLayout page, String bus, String key, int[] values) {
+        for (int head = 0; head < NoutEngine.COUNT; head += 2) {
+            LinearLayout row = faderRow(page);
+            for (int i = head; i < head + 2; i++) {
+                final int index = i;
+                percent(faderColumn(row), headName(i) + " send", headName(i) + " " + bus + " send",
+                        key + i, 100, 0, value -> values[index] = value);
+            }
+        }
+    }
+
+    private void percent(LinearLayout page, String name, String description, String key, int max,
+                         int fallback, IntConsumer change) {
+        effect(page, name, description, key, 0, max, fallback, value -> value + "%", change);
+    }
+
+    private void effect(LinearLayout page, String name, String description, String key, int min, int max,
+                        int fallback, IntFunction<String> format, IntConsumer change) {
+        int value = Math.max(min, Math.min(max, prefs.getInt(key, fallback)));
+        change.accept(value);
+        Control control = new Control(page, name, description, min, max, format, next -> {
+            change.accept(next);
+            saveEffect(key, next);
+        });
+        control.set(value);
+    }
+
+    private void saveEffect(String key, int value) {
+        prefs.edit().putInt(key, value).apply();
+        sendEffects();
+    }
+
+    private void sendEffects() {
+        NoutEffects.Settings settings = new NoutEffects.Settings(effectSettings);
+        owner.audio.command(() -> owner.audio.engine.setEffects(settings));
+    }
+
+    private void activateEffect(int index) {
+        effectTab = index;
+        for (int i = 0; i < effectPages.length; i++) {
+            effectPages[i].setVisibility(i == effectTab ? VISIBLE : GONE);
+            owner.shade(effectTabs[i], i == effectTab, NoutActivity.ACTIVE);
+        }
+        refreshEffect();
+    }
+
+    private void refreshEffect() {
+        for (int i = 0; i < colorHeads.length; i++) {
+            owner.shade(colorHeads[i], i == owner.selectedHead, NoutActivity.ACTIVE);
+        }
+        colorTone.set(effectSettings.tone[owner.selectedHead]);
+        colorDrive.set(effectSettings.drive[owner.selectedHead]);
+        boolean plate = effectSettings.algorithm == NoutEffects.PLATE;
+        reverbType.setText(plate ? "Plate" : "Room");
+        reverbType.setContentDescription(plate ? "Reverb algorithm Plate" : "Reverb algorithm Room");
     }
 
     private Button waveChoice(LinearLayout row, String label, String[] choices, IntConsumer update) {
@@ -219,6 +390,7 @@ final class NoutPanels extends LinearLayout {
             pages[page].setVisibility(page == activeTab ? View.VISIBLE : View.GONE);
             owner.shade(tabs[page], page == activeTab, NoutActivity.ACTIVE);
         }
+        refreshInspector();
     }
 
     private void addMixerRow(LinearLayout mixer, int head) {
@@ -277,6 +449,7 @@ final class NoutPanels extends LinearLayout {
     private void updateSeamControls() {
         prefs.edit().putInt("loopJoinMs", joinMs).putInt("seamDuck", seamDuck).apply();
         sendSeamControls();
+        owner.invalidateDeck();
     }
 
     private void sendSeamControls() {
@@ -405,6 +578,8 @@ final class NoutPanels extends LinearLayout {
         formantRough.set(config.formantRough);
         formantSub.set(config.formantSub);
         owner.shade(formantFreeze, config.formantFreeze, NoutActivity.ACTIVE);
+        refreshEffect();
+        refreshInspector();
     }
 
     private void refreshMixer() {

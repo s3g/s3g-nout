@@ -5,12 +5,12 @@ with four demo sources and four independently clocked stereo read heads.
 
 ## Install
 
-Download [NOUT 0.8](dist/s3g-nout-0.8.apk) and open it on the Android
+Download [NOUT 0.9](dist/s3g-nout-0.9.apk) and open it on the Android
 device, or install it over USB with ADB. The distributed APK is signed
 with the certificate used by the earlier `com.s3g.nout` builds.
 
 ```sh
-adb install --no-streaming -r dist/s3g-nout-0.8.apk
+adb install --no-streaming -r dist/s3g-nout-0.9.apk
 ```
 
 ## Build
@@ -37,13 +37,26 @@ needed. Keep the keystore private.
   **Formant**. The selected engine's
   controls stay active while you drag. Radius-only drags and radius recording
   let the angular clock keep running. **Rate** sets the head's signed speed.
-  An angular drag can still audition a head at zero rate.
+  An angular drag can still audition a head at zero rate. A solid arc marks
+  Loop, dots mark Grains, grouped ticks mark Wavesets, and alternating
+  ticks mark Formant. The blend line stays visible on deselected heads.
+- The **Engine** inspector follows the selected head. Loop shows its
+  seam and waveform. Grains plots active reads and stereo position.
+  Wavesets draws the measured group and highlights the current cycle.
+  Formant shows source pitch and identifies granular fallback.
 - **Mixer** sets each head’s level, pan, mute, and solo. Several heads can be soloed
   together. Mute takes precedence over solo. The mixer also holds **Output**
   and its peak and RMS readouts. **Loop join** crossfades the ends of
   **Loop** and **Grains** reads, including backward playback. **Seam duck**
   reduces the level at the middle of the crossfade. The join is capped at
   one-quarter of a short source and uses a slightly shorter loop period.
+- **FX** provides per-head sends to shared **Delay** and **Reverb** returns
+  along with **Color** and **Tape**. Delay offers time, feedback, and
+  ping-pong. Reverb offers Room and a diffused Plate, with decay, predelay,
+  and damping. Sends follow level, pan, and mute. Muting a head lets any tails
+  already in the returns decay. Color applies Tone and Drive to the selected
+  head before the sends. Tape applies Age and Wow to the summed mix through
+  its Mix control. FX settings are saved with the project.
 - **Engine** assigns a playback engine independently to each head. **Loop**
   uses continuous playback. **Grains** has size, density, position spray,
   timing scatter, pitch, reverse chance, and random stereo spread. Pitch is
@@ -91,8 +104,8 @@ needed. Keep the keystore private.
   its WAV. Microphone takes enable it by default. The source readout shows the
   original RMS and any gain applied.
 - The footer reports the audio stream's rate, buffer size, and underruns
-  during playback. NOUT increases the output buffer for combinations of
-  Wavesets and Formant heads with heavier processing loads.
+  during playback. NOUT increases the output buffer for heavier
+  combinations of engines and shared effects.
 
 ## SM-T700 and Audiohub 2×4
 

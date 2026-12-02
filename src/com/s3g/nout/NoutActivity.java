@@ -373,6 +373,13 @@ public final class NoutActivity extends Activity {
 
     void invalidateDeck() { deck.invalidate(); }
 
+    NoutPlayback.Mode engineMode(int head) {
+        return panels == null ? NoutPlayback.Mode.LOOP : panels.engineMode(head);
+    }
+
+    int loopJoin() { return panels == null ? NoutEngine.DEFAULT_JOIN_MS : panels.loopJoin(); }
+    boolean reverseHead(int head) { return rates[head] < 0; }
+
     boolean headAudible(int head) { return panels.audible(head); }
 
     private void changeSpeed(float speed) {
@@ -1020,6 +1027,7 @@ public final class NoutActivity extends Activity {
 
     private void refreshStatus() {
         if (!started) return;
+        panels.refreshInspector();
         updateReadout();
         if (audio.playing && audio.active) {
             outputLevel.setText("Peak " + dbFs(audio.engine.outputPeak) + "   ·   RMS " + dbFs(audio.engine.outputRms));
