@@ -33,7 +33,7 @@ import java.util.function.Consumer;
 /** Opt-in, loopback-only capture. ADB supplies the wired transport to the browser. */
 final class NoutCapture implements AutoCloseable {
     static final int PORT = 37353;
-    static final int AUDIO_ONLY = 0, PREVIEW = 1, RECORD = 2;
+    static final int AUDIO_ONLY = 0, PREVIEW = 1, RECORD = 2, MOTION = 3;
     private static final int QUEUE = 64;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -44,13 +44,32 @@ final class NoutCapture implements AutoCloseable {
     }
 
     private static final class Frame {
-        final byte[] jpeg;
+        final byte[] data;
         final long time;
-        final int profile;
-        Frame(byte[] jpeg, long time, int profile) {
-            this.jpeg = jpeg;
+        final int info;
+        Frame(byte[] data, long time, int info) {
+            this.data = data;
             this.time = time;
-            this.profile = profile;
+            this.info = info;
+        }
+    }
+
+    static final class MotionStream {
+        final ArrayBlockingQueue<Frame> frames = new ArrayBlockingQueue<>(24);
+        volatile String error;
+        private boolean needsKeyframe = true;
+
+        void add(byte[] data, long time, boolean keyframe) {
+            if (needsKeyframe && !keyframe) return;
+            Frame frame = new Frame(data, time, keyframe ? 1 : 0);
+            if (frames.offer(frame)) {
+                needsKeyframe = false;
+            } else {
+                // A dropped interframe invalidates its dependents until the next keyframe.
+                frames.clear();
+                needsKeyframe = !keyframe;
+                if (keyframe) frames.offer(frame);
+            }
         }
     }
 
@@ -71,6 +90,7 @@ final class NoutCapture implements AutoCloseable {
     private volatile int drops;
     private volatile Frame frame;
     private volatile int videoProfile;
+    volatile MotionStream motion;
 
     NoutCapture(AssetManager assets, BooleanSupplier playing, Consumer<Boolean> transport) throws IOException {
         this.playing = playing;
@@ -97,6 +117,7 @@ final class NoutCapture implements AutoCloseable {
 
     private synchronized boolean selectVideo(int profile) {
         if (viewer == null || closed) return false;
+        motion = profile == MOTION ? new MotionStream() : null;
         videoProfile = profile;
         frame = null;
         return true;
@@ -167,7 +188,7 @@ final class NoutCapture implements AutoCloseable {
                 else respond(out, "403 Forbidden", "Check the pairing code shown in NOUT.", "text/plain");
             } else if (request[0].equals("POST") && path.equals("/video") && origin != null && authorized(headers)) {
                 String mode = headers.getOrDefault("x-nout-video", "");
-                if (!mode.equals("0") && !mode.equals("1") && !mode.equals("2")) {
+                if (!mode.equals("0") && !mode.equals("1") && !mode.equals("2") && !mode.equals("3")) {
                     respond(out, "400 Bad Request", "", "text/plain");
                 } else if (selectVideo(mode.charAt(0) - '0')) {
                     respond(out, "200 OK", "", "text/plain");
@@ -207,6 +228,7 @@ final class NoutCapture implements AutoCloseable {
         drops = 0;
         frame = null;
         videoProfile = AUDIO_ONLY;
+        motion = null;
         viewer = client;
         return true;
     }
@@ -239,10 +261,24 @@ final class NoutCapture implements AutoCloseable {
                     sentData = true;
                 }
                 Frame latest = frame;
-                if (latest != null && sent != latest && latest.profile == videoProfile) {
-                    packet(out, 'V', latest.profile, latest.time, latest.jpeg);
+                if (latest != null && sent != latest && latest.info == videoProfile) {
+                    packet(out, 'V', latest.info, latest.time, latest.data);
                     sent = latest;
                     sentData = true;
+                }
+                MotionStream video = motion;
+                if (video != null) {
+                    Frame next = video.frames.poll();
+                    if (next != null) {
+                        packet(out, 'H', next.info, next.time, next.data);
+                        sentData = true;
+                    }
+                    String error = video.error;
+                    if (error != null) {
+                        video.error = null;
+                        packet(out, 'E', MOTION, 0, error.getBytes(StandardCharsets.UTF_8));
+                        sentData = true;
+                    }
                 }
                 long now = SystemClock.elapsedRealtime();
                 if (now - statusAt >= 500) {
@@ -259,6 +295,7 @@ final class NoutCapture implements AutoCloseable {
                 viewer = null;
                 frame = null;
                 videoProfile = AUDIO_ONLY;
+                motion = null;
             }
         }
     }

@@ -122,22 +122,34 @@ Enter the eight-digit code shown on the tablet. **Monitor on computer**
 plays NOUT's stereo mix over USB. The browser can also control NOUT's
 Play/Pause and save the incoming PCM with **Record WAV**.
 
-**Show screen preview** is off by default. Turn it on for a live view up
-to 1600 × 1000. **Record MP4 + audio** captures NOUT at up to 2560 × 1600
-even with the preview off. Frame rate depends on the tablet. The tested
-Galaxy Tab S SM-T700 recorded about 4 frames per second at full
-resolution. Select **Stop recording** to download the MP4 with H.264 video and stereo AAC audio.
-Use a browser with H.264 and AAC recording support, such as Chrome on the
-tested Mac. Leave the preview off for audio monitoring or WAV recording
-without sending screen frames.
+**Show screen preview** is off by default. Turn it on for a live view
+up to 1600 × 1000. Choose a mode for **Record MP4 + audio**:
+
+- **Smooth motion** uses the tablet's hardware H.264 encoder at up to
+  1600 × 1000. The SM-T700 recorded about 16 fps in a test with Chrome.
+- **Full resolution** records up to 2560 × 1600. The SM-T700 recorded
+  about 4 fps in this mode. It also works without a hardware encoder.
+
+Both work with the preview off and export H.264 video with 48 kHz
+stereo AAC when you select **Stop recording**. Leave the preview off
+for audio monitoring or WAV recording without sending screen frames.
 
 The connection stays on USB and uses the computer's loopback address.
 Capture reads NOUT's own view and final mix before the tablet's speaker
 volume. Use **Stop sharing** on the tablet to end the session. Leaving the
 app also stops sharing. Use `python3 scripts/usb-capture.py --close` to
 remove the computer's forwarding rule. The browser stream can be
-recorded as a file and imported into a DAW. A native DAW USB input
-requires a separate working USB Audio Class mode.
+recorded as a file and imported into a DAW.
+
+### Live input in Max on macOS
+
+Create a two-channel virtual device named **NOUT** in Loopback and add
+the capture browser as its application source. Enable **Monitor on
+computer** on the USB capture page. In Max, open **Options → Audio
+Status**, choose **Core Audio**, and select **NOUT** as the input device.
+Use `adc~ 1 2` in the patch. Set Max's output to the physical interface
+or speakers. This route carries all audio from the selected browser.
+See the [Loopback setup guide](https://rogueamoeba.com/support/manuals/loopback/).
 
 ## SM-T700 and Audiohub 2×4
 

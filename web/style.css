@@ -39,7 +39,7 @@ form, section > div {
 }
 section > div + div { margin-top: 7px; }
 section > p { margin-top: 9px; }
-input, button { font: inherit; }
+input, button, select { font: inherit; }
 input#code {
   width: 10ch;
   border: 1px solid var(--line);
@@ -47,7 +47,7 @@ input#code {
   background: var(--panel);
   padding: 7px 9px;
 }
-button {
+button, select {
   min-height: 38px;
   background: var(--key);
   border: 1px solid transparent;
@@ -55,9 +55,10 @@ button {
   color: var(--ink);
   border-radius: 0;
 }
+select { border-color: var(--line); }
 button:enabled:hover { border-color: var(--mint); }
 button:disabled { opacity: .43; }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 form button { background: var(--mint); color: var(--back); }
 .toggle { display: flex; align-items: center; min-height: 38px; gap: 6px; padding: 0 8px; }
 .toggle input { accent-color: var(--mint); }

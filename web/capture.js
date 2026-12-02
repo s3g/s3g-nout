@@ -2,15 +2,16 @@
 
 const ui = Object.fromEntries(
   ["pair", "code", "controls", "status", "transport", "monitor", "video", "wav",
-    "stop", "disconnect", "meters", "screen", "empty", "preview", "preview-pane"].map(id => [id, document.getElementById(id)])
+    "stop", "disconnect", "meters", "screen", "empty", "preview", "preview-pane", "record-mode"].map(id => [id, document.getElementById(id)])
 );
 const picture = ui.screen.getContext("2d", { alpha: false });
-const VIDEO_FPS = 10;
+const VIDEO_FPS = 30;
 const HEADER_SIZE = 17;
 const MAX_PACKET = 6_000_000;
 const AUDIO_ONLY = 0;
 const PREVIEW = 1;
 const FULL_VIDEO = 2;
+const MOTION = 3;
 const MP4_FORMAT = supportedMp4();
 const LEAD = .14;
 let link = null;
@@ -27,11 +28,15 @@ let earliest = 0;
 let latestVideo = null;
 let renderingVideo = false;
 let lastDrawn = -1;
+let frameWindowStart = 0;
+let frameWindowCount = 0;
+let frameRate = 0;
 let pending = [];
 let pendingRate = 0;
 let pendingTime = 0;
 let waitingVideo = null;
 let recorder = null;
+let motionDecoder = null;
 let wav = null;
 let tabletDrops = 0;
 let pressedTransport = false;
@@ -46,6 +51,7 @@ function buttons() {
   ui.transport.disabled = !link || pressedTransport;
   ui.transport.textContent = running ? "Pause NOUT" : "Play NOUT";
   ui.video.disabled = !link || recording || !MP4_FORMAT;
+  ui["record-mode"].disabled = recording || !MP4_FORMAT;
   ui.wav.disabled = !link || !rate || recording;
   ui.stop.disabled = !recording;
 }
@@ -60,7 +66,7 @@ function supportedMp4() {
 
 function videoMode() {
   if (!link) return AUDIO_ONLY;
-  if (waitingVideo || recorder) return FULL_VIDEO;
+  if (waitingVideo || recorder?.session === link) return Number(ui["record-mode"].value);
   return ui.preview.checked ? PREVIEW : AUDIO_ONLY;
 }
 
@@ -94,6 +100,7 @@ function updateMeters() {
   ui.meters.textContent = [
     rate ? rate.toLocaleString() + " Hz · Stereo PCM" : "Waiting for NOUT audio",
     recorder ? dimensions + " MP4" : ui.preview.checked && seenPicture ? dimensions : "",
+    recorder && frameRate ? frameRate + " fps" : "",
     tabletDrops ? "Dropped audio blocks " + tabletDrops : ""
   ].filter(Boolean).join("  ·  ");
 }
@@ -194,23 +201,7 @@ async function paintLatest() {
       const delay = Math.min(160, Math.max(0, (browserTime(frame.time) - audio.currentTime) * 1000));
       if (delay > 5) await new Promise(resolve => setTimeout(resolve, delay));
       if (link === session && frame.profile === videoMode() && frame.time > lastDrawn) {
-        // Hold the recorded canvas size if the tablet view changes during a take.
-        if (!recorder && (ui.screen.width !== image.width || ui.screen.height !== image.height)) {
-          ui.screen.width = image.width;
-          ui.screen.height = image.height;
-        }
-        const ratio = Math.min(ui.screen.width / image.width, ui.screen.height / image.height);
-        const w = image.width * ratio, h = image.height * ratio;
-        picture.clearRect(0, 0, ui.screen.width, ui.screen.height);
-        picture.drawImage(image, (ui.screen.width - w) / 2, (ui.screen.height - h) / 2, w, h);
-        lastDrawn = frame.time;
-        if (!seenPicture) {
-          seenPicture = true;
-          ui.empty.hidden = true;
-          updateMeters();
-        }
-        if (waitingVideo && frame.profile === FULL_VIDEO) beginVideo();
-        if (recorder && recorder.videoTrack.requestFrame) recorder.videoTrack.requestFrame();
+        drawPicture(image, image.width, image.height, frame.time);
       }
       image.close();
     }
@@ -222,11 +213,115 @@ async function paintLatest() {
   }
 }
 
+function drawPicture(image, width, height, time) {
+  // Hold the recorded canvas size if the tablet view changes during a take.
+  if (!recorder && (ui.screen.width !== width || ui.screen.height !== height)) {
+    ui.screen.width = width;
+    ui.screen.height = height;
+  }
+  const ratio = Math.min(ui.screen.width / width, ui.screen.height / height);
+  const w = width * ratio, h = height * ratio;
+  picture.clearRect(0, 0, ui.screen.width, ui.screen.height);
+  picture.drawImage(image, (ui.screen.width - w) / 2, (ui.screen.height - h) / 2, w, h);
+  lastDrawn = time;
+  if (recorder) {
+    if (frameWindowStart === 0) frameWindowStart = time;
+    else if (time - frameWindowStart >= 1000) {
+      frameRate = Math.round(1000 * (frameWindowCount + 1) / (time - frameWindowStart));
+      frameWindowCount = 0;
+      frameWindowStart = time;
+      updateMeters();
+    } else frameWindowCount++;
+  }
+  if (!seenPicture) {
+    seenPicture = true;
+    ui.empty.hidden = true;
+    updateMeters();
+  }
+  if (waitingVideo) beginVideo();
+}
+
+function avcCodec(bytes) {
+  for (let i = 2; i + 4 < bytes.length; i++) {
+    if (bytes[i - 2] === 0 && bytes[i - 1] === 0 && bytes[i] === 1 && (bytes[i + 1] & 31) === 7) {
+      const profile = Array.from(bytes.subarray(i + 2, i + 5), n => n.toString(16).padStart(2, "0")).join("");
+      return "avc1." + profile;
+    }
+  }
+  return "";
+}
+
+function closeMotionDecoder() {
+  const decoder = motionDecoder;
+  motionDecoder = null;
+  if (decoder && decoder.state !== "closed") decoder.close();
+}
+
+function motionFailed(message) {
+  closeMotionDecoder();
+  if (recorder) recorder.error = message;
+  stopRecording();
+  requestVideoMode();
+  status(message);
+}
+
+function motionPicture(bytes, time, keyframe) {
+  if (!motionDecoder) {
+    if (!keyframe) return;
+    const codec = avcCodec(bytes);
+    if (!codec) {
+      motionFailed("NOUT did not provide a decodable video stream. Choose Full resolution.");
+      return;
+    }
+    const session = link;
+    const decoder = new VideoDecoder({
+      output: frame => {
+        if (motionDecoder !== decoder || link !== session || videoMode() !== MOTION) {
+          frame.close();
+          return;
+        }
+        const stamp = frame.timestamp / 1000;
+        const delay = Math.min(200, Math.max(0, (browserTime(stamp) - audio.currentTime) * 1000));
+        setTimeout(() => {
+          try {
+            if (motionDecoder === decoder && link === session && videoMode() === MOTION && stamp > lastDrawn) {
+              drawPicture(frame, frame.displayWidth, frame.displayHeight, stamp);
+            }
+          } finally {
+            frame.close();
+          }
+        }, delay);
+      },
+      error: () => {
+        if (motionDecoder === decoder)
+          motionFailed("Chrome could not decode the live video. Choose Full resolution.");
+      }
+    });
+    motionDecoder = decoder;
+    try {
+      decoder.configure({ codec, optimizeForLatency: true });
+    } catch (error) {
+      motionFailed("This browser cannot decode the live video. Choose Full resolution.");
+      return;
+    }
+  }
+  try {
+    motionDecoder.decode(new EncodedVideoChunk({ type: keyframe ? "key" : "delta",
+      timestamp: Math.round(time * 1000), data: bytes }));
+  } catch (error) {
+    motionFailed("Chrome could not decode the live video. Choose Full resolution.");
+  }
+}
+
 function packet(type, aux, time, body) {
   if (type === 65) audioBlock(body, aux, time);
   else if (type === 86 && aux === videoMode()) {
     latestVideo = { bytes: body, time, profile: aux };
     void paintLatest();
+  } else if (type === 72 && videoMode() === MOTION) {
+    motionPicture(body, time, aux === 1);
+  } else if (type === 69 && aux === videoMode()) {
+    motionFailed(new TextDecoder().decode(body));
   } else if (type === 83) {
     const wasPlaying = running;
     running = aux === 1;
@@ -285,6 +380,7 @@ function disconnect(message) {
   link = null;
   session.controller.abort();
   stopRecording();
+  closeMotionDecoder();
   resetSound();
   if (audio) {
     const engine = audio;
@@ -375,10 +471,11 @@ function startVideo() {
   if (!link || !MP4_FORMAT || waitingVideo || recorder || wav) return;
   waitingVideo = setTimeout(() => {
     cancelVideoStart();
+    closeMotionDecoder();
     requestVideoMode();
     status("Timed out waiting for the full-resolution NOUT screen.");
   }, 10_000);
-  status("Preparing full-resolution recording");
+  status("Preparing MP4 recording");
   buttons();
   requestVideoMode();
 }
@@ -410,8 +507,9 @@ function beginVideo() {
       if (recorder === take) recorder = null;
       if (take.closeOnStop && take.audio.state !== "closed") void take.audio.close();
       if (link === take.session) {
+        closeMotionDecoder();
         requestVideoMode();
-        status(saved ? "MP4 with stereo audio saved" : "The browser could not save this MP4.");
+        status(take.error || (saved ? "MP4 with stereo audio saved" : "The browser could not save this MP4."));
         updateMeters();
       }
       buttons();
@@ -422,11 +520,13 @@ function beginVideo() {
     };
     media.start(1000);
     recorder = take;
+    frameWindowStart = frameWindowCount = frameRate = 0;
     status("Recording " + ui.screen.width + " × " + ui.screen.height + " MP4");
     buttons();
     updateMeters();
   } catch (error) {
     if (videoTrack) videoTrack.stop();
+    closeMotionDecoder();
     requestVideoMode();
     status(error.message || "MP4 recording could not start");
   }
@@ -466,6 +566,7 @@ function finishWav() {
 function stopRecording() {
   if (waitingVideo) {
     cancelVideoStart();
+    closeMotionDecoder();
     requestVideoMode();
     if (link) status("MP4 recording canceled");
   } else if (recorder && recorder.media.state !== "inactive") recorder.media.stop();
@@ -481,6 +582,10 @@ ui.preview.addEventListener("change", () => {
   showPreview();
   requestVideoMode();
 });
+if (!window.VideoDecoder || !window.EncodedVideoChunk) {
+  ui["record-mode"].options[0].disabled = true;
+  ui["record-mode"].value = String(FULL_VIDEO);
+}
 if (!MP4_FORMAT) ui.video.title = "MP4 recording requires a browser with H.264 and AAC encoding.";
 ui.video.addEventListener("click", startVideo);
 ui.wav.addEventListener("click", startWav);

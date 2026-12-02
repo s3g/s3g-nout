@@ -83,6 +83,7 @@ public final class NoutActivity extends Activity {
     private final Runnable captureTick = this::captureFrame;
     private NoutCapture capture;
     private Bitmap captureBitmap;
+    private NoutVideo motionVideo;
     private View captureRoot;
     private Button captureButton;
     private AlertDialog captureDialog;
@@ -288,6 +289,7 @@ public final class NoutActivity extends Activity {
             capture = null;
         }
         captureBitmap = null;
+        stopMotionVideo();
         if (captureButton != null) {
             captureButton.setEnabled(true);
             captureButton.setText("Capture");
@@ -298,6 +300,16 @@ public final class NoutActivity extends Activity {
         NoutCapture session = capture;
         if (session == null || !started) return;
         int profile = session.videoProfile();
+        NoutCapture.MotionStream motion = session.motion;
+        if (motionVideo != null && motionVideo.stream != motion) stopMotionVideo();
+        if (profile == NoutCapture.MOTION) {
+            if (motionVideo == null && motion != null && captureRoot.getWidth() > 1 && captureRoot.getHeight() > 1) {
+                motionVideo = new NoutVideo(ui, captureRoot, motion);
+            }
+            if (!encodingFrame) captureBitmap = null;
+            ui.postDelayed(captureTick, 125);
+            return;
+        }
         if (encodingFrame) {
             ui.postDelayed(captureTick, 16);
             return;
@@ -323,6 +335,12 @@ public final class NoutActivity extends Activity {
         long time = SystemClock.elapsedRealtime();
         encodingFrame = true;
         drawCapture(view, session, frame, profile, time);
+    }
+
+    private void stopMotionVideo() {
+        if (motionVideo == null) return;
+        motionVideo.close();
+        motionVideo = null;
     }
 
     private void drawCapture(View view, NoutCapture session, Bitmap frame, int profile, long time) {
