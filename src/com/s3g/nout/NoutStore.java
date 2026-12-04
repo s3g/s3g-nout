@@ -6,6 +6,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,10 +18,16 @@ import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** WAVs are shared by immutable ID. Projects store settings and IDs in one atomic snapshot. */
 final class NoutStore {
     static final String ACTIVE = "activeProject", MIGRATED = "libraryMigrated";
+    private static final Pattern FILE_ID = Pattern.compile("[a-z0-9-]{1,48}");
+
+    static final class SampleInUse extends IOException {
+        SampleInUse(String message) { super(message); }
+    }
 
     static final class Entry {
         final String id, name;
@@ -105,24 +112,27 @@ final class NoutStore {
 
     File previewFile(String id) throws IOException { return waveFile(id).getBaseFile(); }
 
-    List<Entry> library() throws IOException {
+    synchronized List<Entry> library() throws IOException {
         List<Entry> entries = new ArrayList<>();
         for (String id : ids(library)) entries.add(sample(id));
         entries.sort(Comparator.comparing(entry -> entry.name, String.CASE_INSENSITIVE_ORDER));
         return entries;
     }
 
-    void rename(Entry entry, String name) throws IOException {
+    synchronized void rename(String id, String name) throws IOException {
+        Entry entry = sample(id);
         saveEntry(new Entry(entry.id, name, entry.frames, entry.rate, entry.channels, entry.match));
     }
 
-    void removeSample(String id, Map<String, Object> draft) throws IOException {
-        if (usesSample(draft, id)) throw new IOException("This sample is assigned to a ring in the current draft");
+    synchronized void removeSample(String id, Map<String, Object> draft) throws IOException {
+        File entry = file(library, id, ".json");
+        if (!entry.isFile()) throw new FileNotFoundException("Sample not found");
+        if (usesSample(draft, id)) throw new SampleInUse("This sample is assigned to a ring in the current draft.");
         for (String project : ids(projects)) {
             Project item = project(project);
-            if (usesSample(item.values, id)) throw new IOException("This sample is used by " + item.name);
+            if (usesSample(item.values, id)) throw new SampleInUse("This sample is used by " + item.name + ".");
         }
-        delete(file(library, id, ".json"));
+        delete(entry);
         waveFile(id).delete();
     }
 
@@ -192,8 +202,10 @@ final class NoutStore {
 
     private AtomicFile waveFile(String id) throws IOException { return new AtomicFile(file(library, id, ".wav")); }
 
+    static boolean validId(String id) { return id != null && FILE_ID.matcher(id).matches(); }
+
     private static File file(File directory, String id, String suffix) throws IOException {
-        if (id == null || !id.matches("[a-z0-9-]{1,48}")) throw new IOException("Invalid file ID");
+        if (!validId(id)) throw new IOException("Invalid file ID");
         return new File(directory, id + suffix);
     }
 

@@ -29,7 +29,8 @@ final class NoutSlider extends SeekBar {
         setProgressBackgroundTintList(null);
         setProgressDrawable(track);
         setThumbTintList(null);
-        setThumb(rectangle(pixels(3), pixels(20), value));
+        boolean thor = context instanceof NoutActivity && ((NoutActivity) context).thorBuild();
+        setThumb(rectangle(pixels(thor ? 5 : 3), pixels(thor ? 24 : 20), value));
         setSplitTrack(false);
     }
 

@@ -11,7 +11,7 @@ final class NoutFormant {
     }
 
     static final class Bank {
-        private final float[] periods, confidence, marks;
+        final float[] periods, confidence, marks;
         private final double hopScale;
 
         Bank(float[] periods, float[] confidence, float[] marks, int hop) {
@@ -169,7 +169,7 @@ final class NoutFormant {
     static final class Reader {
         // A neutral vowel overlaps about two windows. Cap the high-transpose
         // case at four readers so adjacent rings fit the tablet's audio budget.
-        private final Grain[] grains = new Grain[4];
+        private final Grain[] grains;
         private NoutWave.Sample source;
         private float edge, inverseEdge;
         private double remaining, subPhase, subStep;
@@ -178,8 +178,11 @@ final class NoutFormant {
         float left, right;
         int visual;
 
-        Reader(int seed) {
+        Reader(int seed) { this(seed, 4); }
+
+        Reader(int seed, int voices) {
             rng = seed;
+            grains = new Grain[Math.max(4, voices)];
             for (int i = 0; i < grains.length; i++) grains[i] = new Grain();
         }
 

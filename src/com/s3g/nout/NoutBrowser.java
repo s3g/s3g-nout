@@ -3,10 +3,17 @@ package com.s3g.nout;
 import android.app.AlertDialog;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.TextView;
 
 import java.util.List;
 import java.util.Locale;
@@ -17,7 +24,7 @@ final class NoutBrowser {
 
     NoutBrowser(NoutActivity owner) { this.owner = owner; }
 
-    void library(List<NoutStore.Entry> entries, int slot) {
+    void library(List<NoutStore.Entry> entries) {
         LinearLayout body = owner.column();
         body.setPadding(owner.dp(18), 0, owner.dp(18), 0);
         EditText search = input("Search samples", "");
@@ -26,11 +33,20 @@ final class NoutBrowser {
         ScrollView scroll = new ScrollView(owner);
         LinearLayout results = owner.column();
         scroll.addView(results);
-        int height = Math.min(owner.dp(300), owner.getResources().getDisplayMetrics().heightPixels / 3);
+        DisplayMetrics display = owner.getResources().getDisplayMetrics();
+        int height = Math.min(owner.dp(360), display.heightPixels * 2 / 5);
+        int width = Math.min(owner.dp(680), display.widthPixels - owner.dp(32));
+        boolean inline = width >= owner.dp(560);
         body.addView(scroll, new LinearLayout.LayoutParams(-1, height));
+        TextView status = owner.label("", 13, NoutActivity.ACTIVE);
+        status.setSingleLine();
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setVisibility(View.GONE);
+        body.addView(status, new LinearLayout.LayoutParams(-1, owner.dp(28)));
 
-        AlertDialog dialog = new AlertDialog.Builder(owner)
-                .setTitle("Sample library · Ring " + NoutActivity.slotName(slot))
+        AlertDialog dialog = owner.alert()
+                .setTitle("Sample library")
                 .setView(body)
                 .setPositiveButton("Import WAVs", (ignored, which) -> owner.pickWav(true))
                 .setNegativeButton("Close", null)
@@ -40,23 +56,41 @@ final class NoutBrowser {
             results.removeAllViews();
             for (NoutStore.Entry entry : entries) {
                 if (!entry.name.toLowerCase(Locale.ROOT).contains(query)) continue;
-                LinearLayout item = owner.row();
+                LinearLayout item = owner.column();
+                item.setPadding(0, 0, 0, owner.dp(4));
+                LinearLayout info = owner.row();
                 String format = entry.channels == 1 ? "mono" : "stereo";
                 String description = String.format(Locale.US, "%s\n%.1f s · %s",
                         entry.name, entry.frames / (float) entry.rate, format);
-                android.widget.TextView label = owner.label(description, 13, NoutActivity.INK);
+                TextView label = owner.label(description, 13, NoutActivity.INK);
                 label.setMaxLines(3);
                 label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                item.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-                add(item, "Load", 65, () -> { dialog.dismiss(); owner.assignSample(slot, entry); });
-                add(item, "Preview", 78, () -> owner.preview(entry));
+                info.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+
+                LinearLayout rings = inline ? info : owner.row();
+                for (int ring = 0; ring < NoutEngine.COUNT; ring++) {
+                    int slot = ring;
+                    String name = NoutActivity.slotName(slot);
+                    Button load = add(rings, name, 44, () -> owner.assignSample(slot, entry, message -> {
+                        status.setText(message);
+                        status.setVisibility(View.VISIBLE);
+                    }));
+                    load.setTextColor(NoutDeck.COLORS[slot]);
+                    load.setContentDescription("Load " + entry.name + " on ring " + name);
+                }
+                add(info, "Preview", 72, () -> owner.preview(entry));
                 if (!NoutActivity.isDemo(entry.id)) {
-                    add(item, "Manage", 78, () -> {
+                    add(info, "Manage", 72, () -> {
                         dialog.dismiss();
                         manage(entry);
                     });
                 }
-                results.addView(item, new LinearLayout.LayoutParams(-1, owner.dp(54)));
+                item.addView(info, new LinearLayout.LayoutParams(-1, -2));
+                if (!inline) {
+                    rings.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                    item.addView(rings, new LinearLayout.LayoutParams(-1, -2));
+                }
+                results.addView(item, new LinearLayout.LayoutParams(-1, -2));
             }
             if (results.getChildCount() == 0) results.addView(owner.label("No matching samples", 14, NoutActivity.MUTED));
         };
@@ -71,18 +105,23 @@ final class NoutBrowser {
         body.setFocusableInTouchMode(true);
         body.requestFocus();
         dialog.show();
-        if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(
-                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        }
     }
 
-    private void add(LinearLayout row, String title, int width, Runnable action) {
+    private Button add(LinearLayout row, String title, int width, Runnable action) {
         LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(owner.dp(width), owner.dp(44));
         cell.leftMargin = owner.dp(5);
-        row.addView(owner.button(title, action), cell);
+        Button button = owner.button(title, action);
+        row.addView(button, cell);
+        return button;
     }
 
     private void manage(NoutStore.Entry entry) {
-        new AlertDialog.Builder(owner).setTitle(entry.name)
+        owner.alert().setTitle(entry.name)
                 .setItems(new String[]{"Rename sample", "Delete sample"}, (dialog, which) -> {
                     if (which == 0) name("Rename sample", entry.name, name -> owner.renameSample(entry, name));
                     else confirm("Delete sample?", entry.name, () -> owner.deleteSample(entry));
@@ -92,7 +131,7 @@ final class NoutBrowser {
     }
 
     void projects() {
-        new AlertDialog.Builder(owner).setTitle(owner.projectName())
+        owner.alert().setTitle(owner.projectName())
                 .setItems(new String[]{"New project", "Save project", "Save as", "Open project", "Delete project"},
                         (dialog, which) -> {
                             switch (which) {
@@ -109,7 +148,7 @@ final class NoutBrowser {
     }
 
     void projects(List<NoutStore.Project> projects, boolean deleting) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(owner)
+        AlertDialog.Builder builder = owner.alert()
                 .setTitle(deleting ? "Delete project" : "Open project")
                 .setNegativeButton("Back", (dialog, which) -> projects());
         if (projects.isEmpty()) builder.setMessage("No saved projects");
@@ -134,7 +173,7 @@ final class NoutBrowser {
         LinearLayout wrap = owner.column();
         wrap.setPadding(owner.dp(24), 0, owner.dp(24), 0);
         wrap.addView(edit, new ViewGroup.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(owner).setTitle(title).setView(wrap)
+        AlertDialog dialog = owner.alert().setTitle(title).setView(wrap)
                 .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = edit.getText().toString().trim();
@@ -155,12 +194,12 @@ final class NoutBrowser {
     }
 
     void confirm(String title, String message, Runnable action) {
-        new AlertDialog.Builder(owner).setTitle(title).setMessage(message)
+        owner.alert().setTitle(title).setMessage(message)
                 .setNegativeButton("Cancel", null).setPositiveButton("Delete", (dialog, which) -> action.run())
                 .show();
     }
 
     void failure(String message) {
-        new AlertDialog.Builder(owner).setTitle("NOUT").setMessage(message).setPositiveButton("OK", null).show();
+        owner.alert().setTitle("NOUT").setMessage(message).setPositiveButton("OK", null).show();
     }
 }

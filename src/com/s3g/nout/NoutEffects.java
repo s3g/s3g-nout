@@ -2,35 +2,44 @@ package com.s3g.nout;
 
 import java.util.Arrays;
 
-/** Per-head color followed by shared stereo sends and a tape insert on the mix. */
+/** Per-head Layers processing followed by shared stereo Delay and Reverb sends. */
 final class NoutEffects {
     static final int ROOM = 0, PLATE = 1;
 
+    interface OutputBus {
+        boolean prepareBus(int rate, Settings settings, float gain);
+        void configureBus(Settings settings);
+        void clearTails();
+        int renderBus(float[] heads, int javaHeads, int nativeHeads, int audible,
+                      NoutLayerEffects.NativePlan layers, float[] inputGain,
+                      float targetGain, short[] pcm, float[] meters);
+    }
+
     static final class Settings {
         final int[] delay = new int[NoutEngine.COUNT], reverb = new int[NoutEngine.COUNT];
-        final int[] tone = new int[NoutEngine.COUNT], drive = new int[NoutEngine.COUNT];
         int delayTime = 320, feedback = 42, pingPong = 100, delayReturn = 65;
+        boolean delayField;
+        int delaySpread = 55, delayMotion = 25;
         int algorithm = ROOM, decay = 18, predelay = 15, damping = 5200, reverbReturn = 60;
-        int tapeMix, tapeAge = 35, tapeWow = 20;
+        final NoutLayerEffects.Settings layers;
 
-        Settings() { }
+        Settings() { layers = new NoutLayerEffects.Settings(); }
         Settings(Settings from) {
             System.arraycopy(from.delay, 0, delay, 0, delay.length);
             System.arraycopy(from.reverb, 0, reverb, 0, reverb.length);
-            System.arraycopy(from.tone, 0, tone, 0, tone.length);
-            System.arraycopy(from.drive, 0, drive, 0, drive.length);
             delayTime = from.delayTime;
             feedback = from.feedback;
             pingPong = from.pingPong;
             delayReturn = from.delayReturn;
+            delayField = from.delayField;
+            delaySpread = from.delaySpread;
+            delayMotion = from.delayMotion;
             algorithm = from.algorithm;
             decay = from.decay;
             predelay = from.predelay;
             damping = from.damping;
             reverbReturn = from.reverbReturn;
-            tapeMix = from.tapeMix;
-            tapeAge = from.tapeAge;
-            tapeWow = from.tapeWow;
+            layers = new NoutLayerEffects.Settings(from.layers);
         }
     }
 
@@ -38,24 +47,46 @@ final class NoutEffects {
     private static final int BLOCK = NoutEngine.BLOCK, COUNT = NoutEngine.COUNT;
     private final float[] delayInput = new float[BLOCK * 2], reverbInput = new float[BLOCK * 2];
     private final float[] delayGain = new float[COUNT], reverbGain = new float[COUNT];
-    private final float[] tone = new float[COUNT], drive = new float[COUNT];
-    private final float[] lowL = new float[COUNT], lowR = new float[COUNT];
     private final StereoDelay delay = new StereoDelay();
     private final Reverb reverb = new Reverb();
-    private final Tape tape = new Tape();
+    private final OutputBus outputBus;
+    private final float[] headBlocks;
+    final float[] outputMeters;
+    final NoutLayerEffects layers;
     private Settings settings = new Settings();
     private int sampleRate, delayTail, reverbTail, delayMemory, reverbMemory;
-    private float slew, toneSlew, delayReturn, reverbReturn;
+    private float slew, delayReturn, reverbReturn;
     private boolean haveDelay, haveReverb;
+    private boolean nativeBusReady;
+    private int javaHeads, nativeHeads, audibleHeads, busStatus;
+    private float[] inputGain;
     volatile float delayPeak, reverbPeak;
 
-    void prepare(int rate) {
+    NoutEffects() { this(NoutPerformance.STANDARD); }
+
+    NoutEffects(NoutPerformance performance) { this(performance, null); }
+
+    NoutEffects(NoutPerformance performance, OutputBus outputBus) {
+        layers = new NoutLayerEffects(performance);
+        this.outputBus = outputBus;
+        headBlocks = outputBus == null ? null : new float[COUNT * BLOCK * 2];
+        outputMeters = outputBus == null ? null : new float[4 + COUNT];
+    }
+
+    void prepare(int rate, float gain) {
         sampleRate = rate;
+        nativeBusReady = outputBus != null && outputBus.prepareBus(rate, settings, gain);
+        if (nativeBusReady) {
+            layers.prepare(rate, true);
+            layers.set(settings.layers);
+            busStatus = javaHeads = nativeHeads = 0;
+            delayPeak = reverbPeak = 0;
+            return;
+        }
         slew = smoothing(rate, 9);
-        toneSlew = cutoff(rate, 1100);
-        delay.prepare(rate, 750);
+        delay.prepare(rate, 4 * 750);
         reverb.prepare(rate, settings.algorithm);
-        tape.prepare(rate);
+        layers.prepare(rate, false);
         delayTail = reverbTail = 0;
         delayPeak = reverbPeak = 0;
         delayReturn = settings.delayReturn * .01f;
@@ -63,9 +94,6 @@ final class NoutEffects {
         for (int i = 0; i < COUNT; i++) {
             delayGain[i] = settings.delay[i] * .01f;
             reverbGain[i] = settings.reverb[i] * .01f;
-            tone[i] = settings.tone[i] * .01f;
-            drive[i] = settings.drive[i] * .01f;
-            lowL[i] = lowR[i] = 0;
         }
         configure();
         delay.prime();
@@ -75,8 +103,14 @@ final class NoutEffects {
     void set(Settings values) {
         Settings prior = settings;
         settings = values;
+        if (nativeBusReady) {
+            outputBus.configureBus(values);
+            layers.set(values.layers);
+            return;
+        }
         configure();
-        if (delayTail > 0 && (prior.delayTime != values.delayTime || prior.feedback != values.feedback)) {
+        if (delayTail > 0 && (prior.delayTime != values.delayTime || prior.feedback != values.feedback
+                || prior.delayField != values.delayField || prior.delaySpread != values.delaySpread)) {
             delayTail = Math.max(delayTail, delayMemory);
         }
         if (reverbTail > 0 && (prior.decay != values.decay || prior.predelay != values.predelay)) {
@@ -85,25 +119,49 @@ final class NoutEffects {
     }
 
     int processingWeight() {
-        boolean echo = delayTail > 0, space = reverbTail > 0;
+        boolean echo = nativeBusReady ? (busStatus & 1) != 0 : delayTail > 0;
+        boolean space = nativeBusReady ? (busStatus & 2) != 0 : reverbTail > 0;
         for (int i = 0; i < COUNT; i++) {
             echo |= settings.delay[i] != 0;
             space |= settings.reverb[i] != 0;
         }
-        return (echo ? 1 : 0) + (space ? 2 : 0) + (tape.enabled() ? 1 : 0);
+        return (echo ? settings.delayField ? 2 : 1 : 0) + (space ? 2 : 0)
+                + layers.processingWeight();
     }
 
     private void configure() {
         delay.configure(settings.delayTime, settings.feedback * .01f, settings.pingPong * .01f);
+        delay.configureField(settings.delayField, settings.delaySpread * .01f, settings.delayMotion * .01f);
         reverb.configure(settings.algorithm, settings.decay, settings.predelay, settings.damping);
-        tape.configure(settings.tapeMix * .01f, settings.tapeAge * .01f, settings.tapeWow * .01f);
+        layers.set(settings.layers);
         double repeats = settings.feedback <= 0 ? 1 : 1 + Math.log(.001) / Math.log(settings.feedback * .01);
-        delayMemory = Math.max(1, (int) Math.ceil(sampleRate * settings.delayTime * .001 * repeats / BLOCK));
+        float lastTap = settings.delayField ? 1 + settings.delaySpread * .03f : 1;
+        delayMemory = Math.max(1, (int) Math.ceil(sampleRate * settings.delayTime * .001 * lastTap * repeats / BLOCK));
         reverbMemory = Math.max(1, (int) Math.ceil(sampleRate
                 * (settings.decay * .1 + settings.predelay * .001 + .2) / BLOCK));
     }
 
-    void begin() {
+    boolean hasTail() { return nativeBusReady ? busStatus != 0 : delayTail > 0 || reverbTail > 0; }
+
+    void clearTails() {
+        if (nativeBusReady) {
+            outputBus.clearTails();
+            busStatus = 0;
+        } else {
+            delay.quiet();
+            reverb.quiet();
+            delayTail = reverbTail = 0;
+        }
+        delayPeak = reverbPeak = 0;
+    }
+
+    void begin(boolean transport, float[] inputGain) {
+        this.inputGain = inputGain;
+        layers.begin(transport);
+        if (nativeBusReady) {
+            javaHeads = nativeHeads = audibleHeads = 0;
+            return;
+        }
         haveDelay = delayTail > 0;
         haveReverb = reverbTail > 0;
         for (int i = 0; i < COUNT; i++) {
@@ -115,38 +173,24 @@ final class NoutEffects {
     }
 
     boolean route(int index) {
-        return settings.delay[index] != 0 || delayGain[index] != 0
-                || settings.reverb[index] != 0 || reverbGain[index] != 0
-                || settings.tone[index] != 0 || tone[index] != 0
-                || settings.drive[index] != 0 || drive[index] != 0;
+        return nativeBusReady || layers.active() || settings.delay[index] != 0 || delayGain[index] != 0
+                || settings.reverb[index] != 0 || reverbGain[index] != 0;
     }
 
-    void route(int index, float[] source, float[] dry) {
-        float d = delayGain[index], r = reverbGain[index], color = tone[index], sat = drive[index];
+    void route(int index, float[] source, float[] dry, boolean audible) {
+        if (nativeBusReady) {
+            System.arraycopy(source, 0, headBlocks, index * source.length, source.length);
+            javaHeads |= 1 << index;
+            if (audible) audibleHeads |= 1 << index;
+            return;
+        }
+        if (layers.active()) layers.process(index, source, audible);
+        float d = delayGain[index], r = reverbGain[index];
         float nextD = settings.delay[index] * .01f, nextR = settings.reverb[index] * .01f;
-        float nextTone = settings.tone[index] * .01f, nextDrive = settings.drive[index] * .01f;
-        boolean colorOn = color != 0 || sat != 0 || nextTone != 0 || nextDrive != 0;
-        float lpL = lowL[index], lpR = lowR[index];
         float peakD = 0, peakR = 0;
         for (int i = 0; i < source.length; i += 2) {
-            float left = source[i], right = source[i + 1];
-            if (colorOn) {
-                color = glide(color, nextTone, slew);
-                sat = glide(sat, nextDrive, slew);
-                lpL += (left - lpL) * toneSlew;
-                lpR += (right - lpR) * toneSlew;
-                if (color < 0) {
-                    left += (left - lpL) * color * .88f;
-                    right += (right - lpR) * color * .88f;
-                } else {
-                    left -= lpL * color * .76f;
-                    right -= lpR * color * .76f;
-                }
-                if (sat > 0) {
-                    left = saturation(left, sat);
-                    right = saturation(right, sat);
-                }
-            }
+            float gain = inputGain == null ? 1 : inputGain[i / 2];
+            float left = source[i] * gain, right = source[i + 1] * gain;
             dry[i] += left;
             dry[i + 1] += right;
             if (d != 0 || nextD != 0) {
@@ -164,17 +208,31 @@ final class NoutEffects {
         }
         delayGain[index] = d;
         reverbGain[index] = r;
-        tone[index] = color;
-        drive[index] = sat;
-        lowL[index] = colorOn && (color != 0 || sat != 0) ? lpL : 0;
-        lowR[index] = colorOn && (color != 0 || sat != 0) ? lpR : 0;
         if (peakD > .5f) delayTail = Math.max(delayTail, delayMemory);
         if (peakR > .5f) reverbTail = Math.max(reverbTail, reverbMemory);
     }
 
+    boolean acceptsNativeHeads() { return nativeBusReady; }
+
+    void stageNativeHead(int index) {
+        nativeHeads |= 1 << index;
+        audibleHeads |= 1 << index;
+    }
+
+    boolean finishNative(short[] output, float targetGain) {
+        if (!nativeBusReady) return false;
+        NoutLayerEffects.NativePlan plan = layers.nativePlan();
+        busStatus = outputBus.renderBus(headBlocks, javaHeads, nativeHeads, audibleHeads,
+                plan, inputGain, targetGain, output, outputMeters);
+        if (busStatus < 0) throw new IllegalStateException("Native output bus failed");
+        if (plan != null) layers.restoreAmounts(outputMeters, 4);
+        delayPeak = outputMeters[2];
+        reverbPeak = outputMeters[3];
+        return true;
+    }
+
     void mix(float[] output) {
-        boolean taped = tape.enabled();
-        if (!haveDelay && !haveReverb && !taped) {
+        if (!haveDelay && !haveReverb) {
             if (delayPeak != 0 || reverbPeak != 0) delayPeak = reverbPeak = 0;
             return;
         }
@@ -197,11 +255,6 @@ final class NoutEffects {
                 left += l;
                 right += r;
                 peakReverb = Math.max(peakReverb, Math.max(Math.abs(l), Math.abs(r)));
-            }
-            if (taped) {
-                tape.tick(left, right);
-                left = tape.left;
-                right = tape.right;
             }
             output[i] = left;
             output[i + 1] = right;
@@ -226,15 +279,12 @@ final class NoutEffects {
 
     private static float bound(float value) { return Math.max(-98_304f, Math.min(98_304f, value)); }
 
-    private static float saturation(float value, float amount) {
-        float boost = 1 + amount * 2.8f;
-        return value * boost / (1 + Math.abs(value) * (boost * amount / 31_000f));
-    }
-
     private static final class StereoDelay {
         private float[] buffer = new float[2];
         private int rate, frames, write, tap, oldTap, desired, fade, fadeFrames;
         private float fadeStep, feedback, cross, targetFeedback, targetCross, smooth;
+        private float field, spread, move, fieldPhase, fieldStep;
+        private float targetField, targetSpread, targetMove;
         float left, right;
 
         void prepare(int sampleRate, int maxMilliseconds) {
@@ -245,6 +295,7 @@ final class NoutEffects {
             fadeFrames = Math.max(1, rate * 12 / 1000);
             fadeStep = 1f / fadeFrames;
             smooth = smoothing(rate, 9);
+            fieldStep = .19f / rate;
             quiet();
         }
 
@@ -254,16 +305,26 @@ final class NoutEffects {
             targetCross = stereo;
         }
 
+        void configureField(boolean enabled, float spacing, float motion) {
+            targetField = enabled ? 1 : 0;
+            targetSpread = spacing;
+            targetMove = motion;
+        }
+
         void prime() {
             oldTap = tap = desired;
             feedback = targetFeedback;
             cross = targetCross;
+            field = targetField;
+            spread = targetSpread;
+            move = targetMove;
             fade = 0;
         }
 
         void quiet() {
             Arrays.fill(buffer, 0);
             write = 0;
+            fieldPhase = 0;
             prime();
         }
 
@@ -281,17 +342,43 @@ final class NoutEffects {
             int index = at(tap);
             left = tap == 0 ? inL : buffer[index];
             right = tap == 0 ? inR : buffer[index + 1];
+            float baseGap = tap;
             if (fade > 0) {
                 index = at(oldTap);
                 float ratio = fade-- * fadeStep;
+                baseGap += (oldTap - tap) * ratio;
                 left += ((oldTap == 0 ? inL : buffer[index]) - left) * ratio;
                 right += ((oldTap == 0 ? inR : buffer[index + 1]) - right) * ratio;
             }
+            if (targetField != 0 || field != 0) mixField(baseGap);
             feedback = glide(feedback, targetFeedback, smooth);
             cross = glide(cross, targetCross, smooth);
             buffer[2 * write] = bound(inL + (left + (right - left) * cross) * feedback);
             buffer[2 * write + 1] = bound(inR + (right + (left - right) * cross) * feedback);
             if (++write == frames) write = 0;
+        }
+
+        private void mixField(float baseGap) {
+            field = glide(field, targetField, smooth);
+            spread = glide(spread, targetSpread, smooth);
+            move = glide(move, targetMove, smooth);
+            float sumL = 0, sumR = 0;
+            for (int i = 0; i < 4; i++) {
+                float gap = Math.min(frames - 1, baseGap * (1 + i * spread));
+                int whole = (int) gap;
+                float fraction = gap - whole;
+                int a = at(whole);
+                int b = fraction == 0 ? a : at(whole + 1);
+                float panPhase = fieldPhase + i * .25f;
+                if (panPhase >= 1) panPhase -= 1;
+                float pan = (i % 2 == 0 ? -1 : 1) * spread * .55f + (1 - 4 * Math.abs(panPhase - .5f)) * move * .45f;
+                sumL += (buffer[a] + (buffer[b] - buffer[a]) * fraction) * (1 - Math.max(0, pan));
+                sumR += (buffer[a + 1] + (buffer[b + 1] - buffer[a + 1]) * fraction) * (1 + Math.min(0, pan));
+            }
+            left += (sumL * .25f - left) * field;
+            right += (sumR * .25f - right) * field;
+            fieldPhase += fieldStep;
+            if (fieldPhase >= 1) fieldPhase -= 1;
         }
     }
 
@@ -410,71 +497,6 @@ final class NoutEffects {
                 write(next);
                 return old - gain * next;
             }
-        }
-    }
-
-    private static final class Tape {
-        private static final int TABLE = 256;
-        private static final float[] WAVE = new float[TABLE];
-        static {
-            for (int i = 0; i < TABLE; i++) WAVE[i] = (float) Math.sin(i * (2 * Math.PI / TABLE));
-        }
-        private float[] buffer = new float[2];
-        private int frames, write;
-        private float step, phase, span, lowL, lowR, smooth;
-        private float mix, age, wow, targetMix, targetAge, targetWow;
-        float left, right;
-
-        void prepare(int rate) {
-            frames = rate * 15 / 1000 + 2;
-            if (buffer.length != frames * 2) buffer = new float[frames * 2];
-            else Arrays.fill(buffer, 0);
-            write = 0;
-            lowL = lowR = phase = 0;
-            step = TABLE * .43f / rate;
-            span = rate * .0037f;
-            smooth = smoothing(rate, 15);
-            mix = targetMix;
-            age = targetAge;
-            wow = targetWow;
-        }
-
-        void configure(float wet, float wear, float drift) {
-            targetMix = wet;
-            targetAge = wear;
-            targetWow = drift;
-        }
-
-        boolean enabled() { return mix != 0 || targetMix != 0; }
-
-        void tick(float inL, float inR) {
-            mix = glide(mix, targetMix, smooth);
-            age = glide(age, targetAge, smooth);
-            wow = glide(wow, targetWow, smooth);
-            buffer[2 * write] = inL;
-            buffer[2 * write + 1] = inR;
-            float gap = wow * span * (1 + WAVE[(int) phase]);
-            float at = write - gap;
-            if (at < 0) at += frames;
-            int first = Math.min(frames - 1, (int) at);
-            int next = first + 1 == frames ? 0 : first + 1;
-            float fraction = at - first;
-            float l = buffer[first * 2] + (buffer[next * 2] - buffer[first * 2]) * fraction;
-            float r = buffer[first * 2 + 1] + (buffer[next * 2 + 1] - buffer[first * 2 + 1]) * fraction;
-            if (++write == frames) write = 0;
-            phase += step;
-            if (phase >= TABLE) phase -= TABLE;
-            float filter = .54f - .47f * age;
-            lowL += (l - lowL) * filter;
-            lowR += (r - lowR) * filter;
-            l += (lowL - l) * age;
-            r += (lowR - r) * age;
-            if (age > 0) {
-                l = saturation(l, age * .36f);
-                r = saturation(r, age * .36f);
-            }
-            left = inL + (l - inL) * mix;
-            right = inR + (r - inR) * mix;
         }
     }
 }

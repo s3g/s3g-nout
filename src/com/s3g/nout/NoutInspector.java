@@ -40,6 +40,7 @@ final class NoutInspector extends View {
             case GRAINS: grains(canvas, head); break;
             case WAVESETS: wavesets(canvas, head, sample); break;
             case FORMANT: formant(canvas, head, sample, phase); break;
+            case PULSAR: pulsar(canvas, head); break;
             default: loop(canvas, sample, phase); break;
         }
     }
@@ -113,7 +114,44 @@ final class NoutInspector extends View {
         cursor(canvas, phase);
     }
 
+    private void pulsar(Canvas canvas, NoutEngine.Head head) {
+        NoutPulsar.Controls settings = panels.pulsarControls();
+        long state = owner.audio.playing || owner.audio.auditioning() ? head.visual.pulsar : 0;
+        int rate = owner.audio.outputRate > 0 ? owner.audio.outputRate : NoutWave.LIBRARY_RATE;
+        double duration = state == 0 ? NoutPulsar.estimatedMs(settings, rate) : NoutHeadVisual.pulsarDuration(state);
+        boolean limited = state == 0 ? Math.abs(duration - 1000 / NoutPulsar.form(settings.form)) > .01
+                : NoutHeadVisual.pulsarLimited(state);
+        label(canvas, "Pulse " + (state == 0 ? "~" : "") + NoutPanels.pulseValue(duration, "ms")
+                + (state == 0 ? "" : " · " + NoutHeadVisual.pulsarActive(state) + " active")
+                + (limited ? " · Limit" : ""));
+        guide(canvas, bottom);
+        trace.reset();
+        float peak = .1f + .008f * settings.skew;
+        for (int i = 0; i <= 72; i++) {
+            float t = i / 72f;
+            float level = NoutPulsar.envelope(t, settings.window, peak);
+            float height = bottom - level * (bottom - top);
+            if (i == 0) trace.moveTo(x(t), height);
+            else trace.lineTo(x(t), height);
+        }
+        drawTrace(canvas, NoutActivity.ACTIVE);
+    }
+
     private void grains(Canvas canvas, NoutEngine.Head head) {
+        if (owner.thorBuild()) {
+            int shape = panels.grainWindow();
+            label(canvas, NoutPulsar.WINDOWS[shape] + " window · " + panels.grainSize() + " ms");
+            guide(canvas, bottom);
+            trace.reset();
+            for (int i = 0; i <= 96; i++) {
+                float t = i / 96f;
+                float y = bottom - NoutPlayback.windowAt(t, shape) * (bottom - top);
+                if (i == 0) trace.moveTo(x(t), y);
+                else trace.lineTo(x(t), y);
+            }
+            drawTrace(canvas, NoutActivity.ACTIVE);
+            return;
+        }
         int count = 0;
         float mid = (top + bottom) * .5f;
         guide(canvas, mid);
@@ -130,7 +168,8 @@ final class NoutInspector extends View {
                 if (NoutHeadVisual.grainBlends(grain)) grainPoint(canvas, grain, true, mid);
             }
         }
-        label(canvas, "Active grains " + count + " · Stereo position");
+        String density = owner.audio.playing && head.grainDensity > 0 ? " · " + head.grainDensity + "/s" : "";
+        label(canvas, "Active grains " + count + density);
     }
 
     private void grainPoint(Canvas canvas, long data, boolean outer, float mid) {

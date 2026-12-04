@@ -26,14 +26,17 @@
         <section aria-labelledby="takes-title">
           <div class="section-line">
             <h2 id="takes-title">Tablet recordings</h2>
-            <button id="refresh-takes" type="button">Refresh</button>
+            <button id="refresh-takes" type="button" aria-label="Refresh recordings">Refresh</button>
           </div>
           <ul id="take-list"></ul>
-          <p id="download-status" class="feedback" role="status"></p>
+          <p id="takes-status" class="feedback" role="status"></p>
         </section>
 
         <section aria-labelledby="library-title">
-          <h2 id="library-title">Sample library</h2>
+          <div class="section-line">
+            <h2 id="library-title">Sample library</h2>
+            <button id="refresh-library" type="button" aria-label="Refresh samples">Refresh</button>
+          </div>
           <form id="upload">
             <label for="samples">WAV samples</label>
             <input id="samples" type="file" accept=".wav,audio/wav,audio/x-wav" multiple required>
@@ -42,6 +45,8 @@
           </form>
           <p id="upload-status" class="feedback" role="status"></p>
           <ul id="upload-results"></ul>
+          <ul id="library-list"></ul>
+          <p id="library-status" class="feedback" role="status"></p>
         </section>
       </div>
     </div>

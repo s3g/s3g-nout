@@ -2,8 +2,17 @@
 
 const ui = Object.fromEntries([
   "connection", "forget", "pair", "code", "controls",
-  "take-list", "refresh-takes", "download-status", "upload", "samples", "upload-status", "upload-results"
+  "take-list", "refresh-takes", "takes-status", "library-list", "refresh-library", "library-status",
+  "upload", "samples", "upload-status", "upload-results"
 ].map(id => [id, document.getElementById(id)]));
+const takes = {
+  path: "/recordings", list: ui["take-list"], refresh: ui["refresh-takes"], status: ui["takes-status"],
+  empty: "No finished takes on the tablet.", revision: 0
+};
+const library = {
+  path: "/library/samples", list: ui["library-list"], refresh: ui["refresh-library"], status: ui["library-status"],
+  empty: "No imported samples or mic takes in the library.", revision: 0
+};
 const PAIRING = "nout-usb-pairing";
 let token = rememberedPairing();
 let ready = false;
@@ -29,10 +38,14 @@ function forget(message) {
   ui.forget.hidden = true;
   ui.pair.hidden = false;
   ui.code.value = "";
-  ui["take-list"].replaceChildren();
+  for (const panel of [takes, library]) {
+    panel.revision++;
+    panel.list.replaceChildren();
+    panel.status.textContent = "";
+    panel.refresh.disabled = false;
+  }
   ui["upload-results"].replaceChildren();
   ui["upload-status"].textContent = "";
-  ui["download-status"].textContent = "";
   ui.connection.textContent = message;
 }
 
@@ -57,7 +70,10 @@ async function verifyPairing() {
     ready = true;
     ui.controls.hidden = false;
     ui.connection.textContent = "Paired over USB";
-    if (returned) void refreshTakes();
+    if (returned) {
+      void refreshFiles(takes);
+      void refreshFiles(library);
+    }
   } catch (error) {
     if (key !== token) return;
     ready = false;
@@ -87,36 +103,83 @@ ui.pair.addEventListener("submit", async event => {
 });
 ui.forget.addEventListener("click", () => forget("Waiting to pair"));
 
-async function refreshTakes() {
+async function refreshFiles(panel) {
   const key = token;
   if (!ready) return;
-  const refresh = ui["refresh-takes"];
-  refresh.disabled = true;
+  const revision = ++panel.revision;
+  panel.refresh.disabled = true;
   try {
-    const response = await pairedFetch(key, "/recordings");
-    if (!response.ok) throw new Error("Could not read tablet recordings.");
+    const response = await pairedFetch(key, panel.path);
+    if (!response.ok) throw new Error(await response.text() || "Could not read this list.");
     const files = await response.json();
-    if (key !== token) return;
-    const list = ui["take-list"];
-    list.replaceChildren();
-    if (!files.length) {
+    if (key !== token || revision !== panel.revision) return;
+    const rows = files.map(file => fileRow(panel, file));
+    if (rows.length === 0) {
       const empty = document.createElement("li");
-      empty.textContent = "No finished takes on the tablet.";
-      list.append(empty);
+      empty.textContent = panel.empty;
+      rows.push(empty);
     }
-    for (const file of files) {
-      const row = document.createElement("li");
-      const button = document.createElement("button");
-      button.textContent = file.name;
-      button.setAttribute("aria-label", "Download " + file.name);
-      button.addEventListener("click", () => void downloadTake(file.name, button));
-      row.append(button);
-      list.append(row);
-    }
+    panel.list.replaceChildren(...rows);
   } catch (error) {
-    if (key === token) ui["download-status"].textContent = error.message;
+    if (key === token && revision === panel.revision) panel.status.textContent = error.message;
   } finally {
-    refresh.disabled = false;
+    if (revision === panel.revision) panel.refresh.disabled = false;
+  }
+}
+
+function fileRow(panel, file) {
+  const recording = panel === takes;
+  const row = document.createElement("li");
+  row.className = "file-row";
+  const info = document.createElement("div");
+  info.className = "file-info";
+  const name = document.createElement("p");
+  name.textContent = file.name;
+  info.append(name);
+  if (!recording) {
+    const details = document.createElement("p");
+    details.className = "file-details";
+    const onRings = file.rings.length ? " · On " + file.rings.join(", ") : "";
+    details.textContent = file.seconds.toFixed(1) + " s · " + (file.channels === 1 ? "mono" : "stereo") + onRings;
+    info.append(details);
+  }
+  const actions = document.createElement("div");
+  actions.className = "file-actions";
+  if (recording) {
+    const download = document.createElement("button");
+    download.textContent = "Download";
+    download.setAttribute("aria-label", "Download " + file.name);
+    download.addEventListener("click", () => void downloadTake(file.name, download));
+    actions.append(download);
+  }
+  const remove = document.createElement("button");
+  remove.textContent = "Delete";
+  remove.className = "delete";
+  remove.setAttribute("aria-label", "Delete " + file.name);
+  remove.disabled = !recording && file.rings.length > 0;
+  remove.addEventListener("click", () => void deleteFile(panel, file, remove));
+  actions.append(remove);
+  row.append(info, actions);
+  return row;
+}
+
+async function deleteFile(panel, file, button) {
+  const key = token;
+  if (!ready || !window.confirm("Delete “" + file.name + "” from the tablet?")) return;
+  button.disabled = true;
+  try {
+    const id = panel === takes ? file.name : file.id;
+    const response = await pairedFetch(key, panel.path + "/" + encodeURIComponent(id), { method: "DELETE" });
+    if (key !== token) return;
+    if (!response.ok && response.status !== 404) {
+      throw new Error(await response.text() || "Could not delete this file.");
+    }
+    panel.status.textContent = (response.ok ? "Deleted " : "Already gone: ") + file.name;
+    await refreshFiles(panel);
+  } catch (error) {
+    if (key === token) panel.status.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -141,15 +204,16 @@ async function downloadTake(name, button) {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     }
-    if (key === token) ui["download-status"].textContent = "Downloaded " + name;
+    if (key === token) takes.status.textContent = "Downloaded " + name;
   } catch (error) {
-    if (key === token && error.name !== "AbortError") ui["download-status"].textContent = error.message;
+    if (key === token && error.name !== "AbortError") takes.status.textContent = error.message;
   } finally {
     button.disabled = false;
   }
 }
 
-ui["refresh-takes"].addEventListener("click", refreshTakes);
+takes.refresh.addEventListener("click", () => void refreshFiles(takes));
+library.refresh.addEventListener("click", () => void refreshFiles(library));
 ui.upload.addEventListener("submit", async event => {
   event.preventDefault();
   const key = token;
@@ -181,6 +245,7 @@ ui.upload.addEventListener("submit", async event => {
     if (token === key) {
       report.textContent = saved ? saved + (saved === 1 ? " sample added" : " samples added") : "No samples added.";
       ui.samples.value = "";
+      if (saved) await refreshFiles(library);
     }
   } finally {
     submit.disabled = ui.samples.disabled = false;

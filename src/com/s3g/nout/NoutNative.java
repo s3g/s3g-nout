@@ -1,0 +1,1457 @@
+package com.s3g.nout;
+
+/** Native-audio capability probe. Java remains the reference renderer until parity tests pass. */
+final class NoutNative {
+    static final int COMPARE_ONLY = 0, AUDIO_TRACK = 1, OBOE = 2;
+    private static final boolean LOADED;
+    static {
+        boolean loaded = false;
+        try {
+            System.loadLibrary("nout_native");
+            loaded = true;
+        } catch (LinkageError ignored) {
+            // Legacy APKs deliberately contain no native library.
+        }
+        LOADED = loaded;
+    }
+
+    private NoutNative() {}
+
+    static boolean fadeTransport(short[] pcm, int position, int direction, int frames) {
+        try { return nativeFadeTransport(pcm, position, direction, frames); }
+        catch (RuntimeException | LinkageError failure) { return false; }
+    }
+
+    static final class Output implements AutoCloseable {
+        private final long handle;
+        final int sampleRate, bufferFrames, primeBlocks;
+        final boolean lowLatency;
+
+        private Output(long handle, int[] config) {
+            this.handle = handle;
+            sampleRate = config[0];
+            bufferFrames = config[1];
+            lowLatency = config[2] != 0;
+            primeBlocks = config[3];
+        }
+
+        static Output open() {
+            int[] config = new int[4];
+            long handle = nativeOpenOutput(config);
+            return handle == 0 ? null : new Output(handle, config);
+        }
+
+        boolean start() { return nativeStartOutput(handle); }
+        int enqueue(short[] pcm) { return nativeEnqueueOutput(handle, pcm); }
+        int underruns() { return nativeOutputUnderruns(handle); }
+        int recoverStartup() { return nativeRecoverOutputStart(handle); }
+        @Override public void close() { nativeCloseOutput(handle); }
+    }
+
+    static final class Session implements NoutEngine.HeadTaps, NoutEffects.OutputBus, AutoCloseable {
+        private static final int HEAD_SAMPLES = NoutEngine.BLOCK * 2;
+        private static final int HEAD_STATE_STRIDE = NoutEngine.COUNT + 8
+                + NoutPerformance.THOR.grainVoices * NoutPlayback.GRAIN_VOICE_FIELDS;
+        private static final int REQUIRED_MATCHES = 8, RECHECK_INTERVAL = 16;
+        private static final float MAX_TAP_ERROR = 1f / 128;
+        private final float[] taps = new float[NoutEngine.COUNT * HEAD_SAMPLES];
+        private final double[] headStates = new double[NoutEngine.COUNT * HEAD_STATE_STRIDE];
+        private final int[] verified = new int[NoutEngine.COUNT];
+        private final int[] readsUntilRecheck = new int[NoutEngine.COUNT];
+        private final NoutEngine.Motion[] previousMotion = new NoutEngine.Motion[NoutEngine.COUNT];
+        private final int[] outputSettings = new int[NoutEngine.COUNT * 2 + 12];
+        private final int[] readerOptions = new int[10];
+        private final float[] readerSettings = new float[7];
+        private volatile long handle;
+        private volatile int selectedTapSinks, nativeBusSinks, nativeReaderSinks;
+        private volatile long selectedTaps, skippedReads, rejectedTaps, ownedLoopBlocks, ownedGrainBlocks;
+        private float maximumTapError;
+        private int tapSink;
+        private boolean allowReadSkipping = true;
+        private boolean allowHeadTaps = true, preparedBus;
+        private boolean previousTransport;
+        private int previousTouches, previousMotionMask, previousGrainLimit;
+        private int selectedHeads, skippedHeads, ownedGrainHeads;
+        private int directHeadMask;
+        private long renderedLayerBlocks;
+        private int renderedReaderModes, invalidSources;
+
+        private Session(long handle) { this.handle = handle; }
+
+        private void packOutputSettings(NoutEffects.Settings settings) {
+            System.arraycopy(settings.delay, 0, outputSettings, 0, NoutEngine.COUNT);
+            System.arraycopy(settings.reverb, 0, outputSettings, NoutEngine.COUNT, NoutEngine.COUNT);
+            int next = NoutEngine.COUNT * 2;
+            outputSettings[next++] = settings.delayTime;
+            outputSettings[next++] = settings.feedback;
+            outputSettings[next++] = settings.pingPong;
+            outputSettings[next++] = settings.delayReturn;
+            outputSettings[next++] = settings.delayField ? 1 : 0;
+            outputSettings[next++] = settings.delaySpread;
+            outputSettings[next++] = settings.delayMotion;
+            outputSettings[next++] = settings.algorithm;
+            outputSettings[next++] = settings.decay;
+            outputSettings[next++] = settings.predelay;
+            outputSettings[next++] = settings.damping;
+            outputSettings[next] = settings.reverbReturn;
+        }
+
+        @Override public boolean prepareBus(int rate, NoutEffects.Settings settings, float gain) {
+            if (handle == 0) return false;
+            packOutputSettings(settings);
+            try { preparedBus = nativePrepareBus(handle, rate, outputSettings, gain); }
+            catch (RuntimeException | LinkageError failure) { preparedBus = false; }
+            return preparedBus;
+        }
+
+        @Override public void configureBus(NoutEffects.Settings settings) {
+            packOutputSettings(settings);
+            nativeConfigureBus(handle, outputSettings);
+        }
+
+        @Override public void clearTails() { nativeClearBusTails(handle); }
+
+        @Override public int renderBus(float[] heads, int javaHeads, int nativeHeads, int audibleHeads,
+                                       NoutLayerEffects.NativePlan layers, float[] inputGain, float targetGain,
+                                       short[] pcm, float[] meters) {
+            int status = nativeRenderBus(handle, heads, javaHeads, nativeHeads, audibleHeads,
+                    layers == null ? null : layers.slots, layers == null ? null : layers.envelopes,
+                    layers == null ? 0 : layers.sounding, layers == null ? 0 : layers.replaced,
+                    inputGain, targetGain, pcm, meters);
+            if (status >= 0) {
+                directHeadMask |= nativeHeads;
+                if (layers != null) renderedLayerBlocks++;
+            }
+            int bit = 1 << tapSink;
+            if (status >= 0 && (nativeBusSinks & bit) == 0) nativeBusSinks |= bit;
+            return status;
+        }
+
+        boolean hasRenderedBus(int sink) { return (nativeBusSinks & (1 << sink)) != 0; }
+
+        @Override public boolean nativeReader(NoutPlayback.Mode mode) {
+            return preparedBus && invalidSources == 0 && (mode == NoutPlayback.Mode.PULSAR
+                    || mode == NoutPlayback.Mode.WAVESETS || mode == NoutPlayback.Mode.FORMANT);
+        }
+
+        @Override public long renderReader(int head, NoutEngine.Head state, int first, int end,
+                                           double[] frames, double[] phase, float[] gain, float[] step,
+                                           double overlap, float[] mix) {
+            if (state.mode == NoutPlayback.Mode.PULSAR) {
+                NoutPulsar.Controls pulse = state.settings.pulsar;
+                readerOptions[0] = pulse.rate;
+                readerOptions[1] = pulse.form;
+                readerOptions[2] = pulse.size;
+                readerOptions[3] = pulse.window;
+                readerOptions[4] = pulse.skew;
+                readerOptions[5] = pulse.omit;
+                readerOptions[6] = pulse.burst;
+                readerOptions[7] = pulse.jitter;
+                readerOptions[8] = pulse.spray;
+                readerOptions[9] = pulse.reverse;
+            } else if (state.mode == NoutPlayback.Mode.WAVESETS) {
+                NoutPlayback.Settings wave = state.settings;
+                readerOptions[0] = wave.waveGroup;
+                readerOptions[1] = wave.waveRepeats;
+                readerOptions[2] = wave.waveStride;
+                readerOptions[3] = wave.waveAdvance;
+                readerOptions[4] = wave.waveOrder;
+                readerOptions[5] = wave.waveProcess;
+                readerOptions[6] = wave.waveDepth;
+                readerOptions[7] = wave.waveDetail;
+            } else {
+                NoutFormant.Controls formant = state.formant;
+                readerSettings[0] = formant.pitch;
+                readerSettings[1] = formant.shift;
+                readerSettings[2] = formant.tune;
+                readerSettings[3] = formant.targetHz;
+                readerSettings[4] = formant.rough;
+                readerSettings[5] = formant.sub;
+                readerSettings[6] = formant.slew;
+            }
+            long visual = nativeRenderReader(handle, head, state.mode.ordinal(), state.pulsarReset, first, end,
+                    frames, phase, readerOptions, readerSettings, gain, step, overlap, mix);
+            if (visual < 0) throw new IllegalStateException("Native playback reader failed");
+            renderedReaderModes |= 1 << state.mode.ordinal();
+            int sink = 1 << (state.mode.ordinal() * 3 + tapSink);
+            if ((nativeReaderSinks & sink) == 0) nativeReaderSinks |= sink;
+            return visual;
+        }
+
+        boolean hasRenderedReader(int sink, NoutPlayback.Mode mode) {
+            return (nativeReaderSinks & (1 << (mode.ordinal() * 3 + sink))) != 0;
+        }
+
+        long prepareSample(NoutWave.Sample sample) {
+            if (handle == 0) return 0;
+            return nativePrepareSample(sample.pcm, sample.rate, sample.channels, analysis(sample));
+        }
+
+        void installSample(int ring, long prepared) {
+            resetVerification();
+            if (prepared != 0 && nativeInstallPreparedSample(handle, ring, prepared)) invalidSources &= ~(1 << ring);
+            else invalidSources |= 1 << ring;
+        }
+
+        void setOutputRate(int rate) {
+            if (handle != 0) {
+                resetVerification();
+                nativeSetSessionOutputRate(handle, rate);
+            }
+        }
+        void prepare(int rate, NoutEngine.Head[] heads) {
+            if (handle == 0) return;
+            setOutputRate(rate);
+            for (int index = 0; index < heads.length; index++) {
+                NoutEngine.Head head = heads[index];
+                nativeSetSessionPreparedHead(handle, index, head.radius, head.speed,
+                        head.phase, head.beforeSeek, head.scrubPhase, head.events.randomState());
+            }
+        }
+        void setOutputGain(float gain) { if (handle != 0) nativeSetSessionOutputGain(handle, gain); }
+        void setSourceGain(int ring, float gain) {
+            if (handle != 0) {
+                resetVerification();
+                nativeSetSessionSourceGain(handle, ring, gain);
+            }
+        }
+        void setLoopSeam(int milliseconds, float duck) {
+            if (handle != 0) {
+                resetVerification();
+                nativeSetSessionLoopSeam(handle, milliseconds, duck);
+            }
+        }
+        void setMixer(int head, float level, float pan, boolean muted, boolean solo) {
+            if (handle != 0) {
+                resetVerification();
+                nativeSetSessionMixer(handle, head, level, pan, muted, solo);
+            }
+        }
+        void setPosition(int head, float radius, float phase) {
+            if (handle != 0) {
+                resetVerification(head);
+                nativeSetSessionPosition(handle, head, radius, phase);
+            }
+        }
+        void setCuePosition(int head, float phase) {
+            if (handle != 0) {
+                resetVerification(head);
+                nativeSetSessionCuePosition(handle, head, phase);
+            }
+        }
+        void setRate(int head, float rate) {
+            if (handle != 0) {
+                resetVerification(head);
+                nativeSetSessionRate(handle, head, rate);
+            }
+        }
+        void setMode(int head, NoutPlayback.Settings settings) {
+            if (handle == 0) return;
+            resetVerification(head);
+            if (settings.mode == NoutPlayback.Mode.GRAINS) {
+                nativeSetSessionGrains(handle, head, settings.size, settings.density,
+                        settings.spray, settings.spread, settings.scatter, settings.reverse,
+                        (float) Math.pow(2, settings.pitch / 12.0), settings.freeze, settings.grainWindow);
+            }
+            nativeSetSessionMode(handle, head, settings.mode.ordinal(), settings.loopOptions());
+        }
+        void mirrorMove(int index, NoutEngine.Head head, float radius, float phase, boolean activePlayback) {
+            if (handle == 0) return;
+            resetVerification(index);
+            nativeSetSessionScrub(handle, index, head.manualRadius,
+                    head.scrubTarget, head.scrubTargetVelocity, head.angularHeld,
+                    head.scrubVelocityDriven, head.scrubPositionServo, head.radialHeld,
+                    radius >= 0 && !activePlayback && !head.auditioning, phase >= 0,
+                    phase, head.grainCuePending);
+        }
+
+        private void resetVerification() {
+            for (int head = 0; head < NoutEngine.COUNT; head++) resetVerification(head);
+        }
+
+        private void resetVerification(int head) {
+            verified[head] = readsUntilRecheck[head] = 0;
+        }
+
+        void setTapSink(int sink) { tapSink = sink; }
+
+        @Override public int renderTaps(NoutEngine engine, boolean transport, int touchedHeads, int wanted,
+                                        int candidates, boolean directTaps) {
+            if (handle == 0) return 0;
+            if (!allowHeadTaps) wanted = candidates = 0;
+            int motionMask = engine.nativeMotionMask;
+            int grainLimit = engine.nativeGrainLimit();
+            if (transport != previousTransport || grainLimit != previousGrainLimit) resetVerification();
+            int touchChanges = touchedHeads ^ previousTouches;
+            int motionChanges = motionMask ^ previousMotionMask;
+            int headOwners = 0;
+            for (int index = 0; index < NoutEngine.COUNT; index++) {
+                NoutEngine.Head head = engine.heads[index];
+                NoutEngine.Motion motion = head.loop ? head.motion : null;
+                if (motion != previousMotion[index] || (touchChanges & (1 << index)) != 0
+                        || (motionChanges & (3 << (index * 2))) != 0) resetVerification(index);
+                previousMotion[index] = motion;
+                int bit = 1 << index;
+                if (allowReadSkipping && readsUntilRecheck[index] > 0) {
+                    headOwners |= candidates & (bit | (bit << NoutEngine.COUNT));
+                }
+            }
+            previousTransport = transport;
+            previousTouches = touchedHeads;
+            previousMotionMask = motionMask;
+            previousGrainLimit = grainLimit;
+            int ready;
+            try {
+                ready = nativeRenderTaps(handle, taps, headStates, wanted, headOwners, directTaps,
+                        transport, touchedHeads, motionMask,
+                        motionMask == 0 ? null : engine.nativeMotion, grainLimit);
+            } catch (RuntimeException | LinkageError failure) {
+                ready = 0;
+            }
+            for (int head = 0; head < NoutEngine.COUNT; head++) {
+                if ((ready & (1 << head)) == 0) resetVerification(head);
+            }
+            return ready & (wanted | (headOwners << NoutEngine.COUNT));
+        }
+
+        @Override public void restoreHead(int index, NoutEngine.Head head) {
+            int offset = index * HEAD_STATE_STRIDE;
+            System.arraycopy(headStates, offset, head.phase, 0, NoutEngine.COUNT);
+            offset += NoutEngine.COUNT;
+            head.radius = (float) headStates[offset++];
+            head.speed = (float) headStates[offset++];
+            head.gain = (float) headStates[offset++];
+            head.panLeft = (float) headStates[offset++];
+            head.panRight = (float) headStates[offset++];
+            // Keep the last completed block available for controls and fallback before the next render.
+            if (head.mode == NoutPlayback.Mode.GRAINS) {
+                head.events.restoreGrains(headStates, offset);
+                ownedGrainBlocks++;
+                ownedGrainHeads |= 1 << index;
+            } else {
+                ownedLoopBlocks++;
+            }
+        }
+
+        @Override public void selectTap(int head, boolean grains, float[] destination, boolean compare) {
+            int offset = head * HEAD_SAMPLES;
+            if (compare) {
+                float difference = 0f, peak = 0f;
+                for (int sample = 0; sample < HEAD_SAMPLES; sample++) {
+                    float reference = destination[sample];
+                    peak = Math.max(peak, Math.abs(reference));
+                    difference = Math.max(difference, Math.abs(reference - taps[offset + sample]));
+                }
+                maximumTapError = Math.max(maximumTapError, difference);
+                if (!(difference <= MAX_TAP_ERROR)) {
+                    resetVerification(head);
+                    rejectedTaps++;
+                    return;
+                }
+                if (peak <= 1f) {
+                    resetVerification(head);
+                } else if (verified[head] < REQUIRED_MATCHES) {
+                    if (++verified[head] == REQUIRED_MATCHES) {
+                        // Stagger the reference blocks so dense heads do not all recheck together.
+                        readsUntilRecheck[head] = RECHECK_INTERVAL - 1 - head * 3;
+                    }
+                } else {
+                    readsUntilRecheck[head] = RECHECK_INTERVAL - 1;
+                }
+            } else {
+                readsUntilRecheck[head]--;
+                skippedReads++;
+                skippedHeads |= 1 << head;
+            }
+            if (destination != null) System.arraycopy(taps, offset, destination, 0, HEAD_SAMPLES);
+            selectedTaps++;
+            selectedHeads |= 1 << head;
+            if (tapSink != COMPARE_ONLY) {
+                int bit = 1 << (tapSink + (grains ? 2 : 0));
+                if ((selectedTapSinks & bit) == 0) {
+                    selectedTapSinks |= bit;
+                    android.util.Log.i("NOUT-native", (tapSink == AUDIO_TRACK ? "AudioTrack" : "Oboe")
+                            + " selected a native " + (grains ? "Grains" : "Loop") + " head before FX");
+                }
+            }
+        }
+        int render(short[] reference, boolean transport, int touchedHeads, int comparisonKind) {
+            return render(reference, transport, touchedHeads, comparisonKind, null);
+        }
+
+        int render(short[] reference, boolean transport, int touchedHeads, int comparisonKind,
+                   NoutEngine controls) {
+            int motionMask = controls == null ? 0 : controls.nativeMotionMask;
+            return handle == 0 ? -1 : nativeRenderSession(handle, reference, NoutEngine.BLOCK,
+                    comparisonKind, transport, touchedHeads, motionMask,
+                    motionMask == 0 ? null : controls.nativeMotion,
+                    controls == null ? Integer.MAX_VALUE : controls.nativeGrainLimit());
+        }
+
+        synchronized String status() {
+            if (handle == 0) return "shadow closed";
+            try {
+                return nativeSessionStatus(handle) + " h" + selectedTaps + "/" + skippedReads
+                        + "/" + rejectedTaps + " native L" + ownedLoopBlocks + "/G" + ownedGrainBlocks;
+            }
+            catch (RuntimeException | LinkageError failure) { return "shadow status failed"; }
+        }
+
+        synchronized boolean hasSelectedOutput(int sink, boolean grains) {
+            return handle != 0 && (selectedTapSinks & (1 << (sink + (grains ? 2 : 0)))) != 0;
+        }
+
+        @Override public synchronized void close() {
+            long closing = handle;
+            handle = 0;
+            if (closing != 0) nativeCloseSession(closing);
+        }
+    }
+
+    static Session openSession(NoutWave.Sample[] samples) {
+        if (samples == null || samples.length != NoutEngine.COUNT) return null;
+        short[][] pcm = new short[samples.length][];
+        int[] rates = new int[samples.length], channels = new int[samples.length];
+        Object[][] analysis = new Object[samples.length][];
+        for (int index = 0; index < samples.length; index++) {
+            pcm[index] = samples[index].pcm;
+            rates[index] = samples[index].rate;
+            channels[index] = samples[index].channels;
+            analysis[index] = analysis(samples[index]);
+        }
+        try {
+            long handle = nativeCreateSession(pcm, rates, channels, analysis, 48_000);
+            return handle == 0 ? null : new Session(handle);
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        }
+    }
+
+    private static Object[] analysis(NoutWave.Sample sample) {
+        NoutWavesets.Map[] waves = sample.wavesets;
+        NoutFormant.Bank formant = sample.formants;
+        if (waves == null && formant == null) return null;
+        float[][] crossings = waves == null ? null : new float[waves.length][];
+        short[][] peaks = waves == null ? null : new short[waves.length][];
+        if (waves != null) for (int index = 0; index < waves.length; index++) {
+            crossings[index] = waves[index].crossing;
+            peaks[index] = waves[index].peak;
+        }
+        return new Object[]{crossings, peaks, formant == null ? null : formant.periods,
+                formant == null ? null : formant.confidence, formant == null ? null : formant.marks};
+    }
+
+    static String probe() {
+        if (!LOADED) return "Native library unavailable";
+        try {
+            return nativeProbe() + " · " + loopParity() + " · " + grainParity()
+                    + " · Paused tape reopen Δ" + tapeParity() + "/288 blocks"
+                    + " · Motion Δ" + motionParity();
+        } catch (RuntimeException | LinkageError failure) {
+            String detail = failure.getMessage();
+            return detail == null ? "Native probe failed" : "Native probe failed: " + detail;
+        }
+    }
+
+    /** Run the production JNI parity tests on the host or from Android app_process. */
+    public static void main(String[] args) throws InterruptedException {
+        if (!LOADED) {
+            if (args.length == 0) throw new IllegalArgumentException("Native library path required");
+            System.load(args[0]);
+        }
+        int tape = tapeParity();
+        int motion = motionParity();
+        System.out.println("Paused tape reopen Δ" + tape + "/288 blocks · Motion Δ" + motion);
+        if (tape < 0 || tape > 1) throw new AssertionError("Paused tape reopen difference " + tape);
+        if (motion < 0 || motion > 1) throw new AssertionError("Recorded motion difference " + motion);
+        verifyLiveGrains();
+        verifyWetHeadTaps();
+        verifyOutputBus();
+        verifyLayerReaders();
+        verifyPlaybackReaders();
+        verifyTransportFade();
+        verifyPauseTails();
+        benchmarkWetHeadTaps();
+        if (args.length > 1 && args[1].equals("--output")) {
+            verifyLiveOutput(AUDIO_TRACK);
+            verifyLiveOutput(OBOE);
+            // Android audio clients can leave binder threads attached in app_process.
+            System.exit(0);
+        }
+    }
+
+    private static void verifyLiveOutput(int sink) throws InterruptedException {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        for (NoutWave.Sample sample : samples) {
+            sample.prepareWavesets();
+            sample.prepareFormants();
+        }
+        NoutAudio audio = new NoutAudio(samples, NoutPerformance.THOR);
+        boolean oboe = sink == OBOE;
+        try {
+            if (oboe) audio.toggleOboe();
+            audio.setOutputDb(-18);
+            audio.command(() -> applyWetEffects(audio.engine, true));
+            for (int head = 0; head < NoutEngine.COUNT; head++) {
+                audio.setMixer(head, -18, 0, head != 0, false);
+            }
+            audio.keepOutputOpen(true);
+            awaitOutput(() -> audio.outputIdle && audio.outputStarts == 1 && audio.oboeActive == oboe,
+                    "The selected backend did not warm up while paused");
+            int streamStarts = audio.outputStarts;
+            for (NoutPlayback.Mode mode : NoutPlayback.Mode.values()) {
+                NoutPlayback.Settings settings = new NoutPlayback.Settings();
+                settings.mode = mode;
+                settings.density = 190;
+                settings.size = 110;
+                audio.resetPosition(0, .35f, .18f, 1f);
+                audio.setPlayback(0, settings);
+                audio.play(true);
+                Thread.sleep(650);
+                boolean playedNative = mode == NoutPlayback.Mode.LOOP || mode == NoutPlayback.Mode.GRAINS
+                        ? audio.hasSelectedNativeOutput(sink, mode == NoutPlayback.Mode.GRAINS)
+                        : audio.hasRenderedNativeReader(sink, mode);
+                if (!audio.active || !audio.error.isEmpty() || audio.oboeActive != oboe
+                        || audio.engine.outputPeak <= 0
+                        || !audio.hasRenderedNativeBus(sink) || !playedNative) {
+                    throw new AssertionError(mode + " through " + (oboe ? "Oboe" : "AudioTrack")
+                            + " failed: " + audio.error + " " + audio.nativeShadowStatus());
+                }
+                int underruns = audio.underruns, misses = audio.deadlineMisses;
+                audio.play(false);
+                awaitOutput(audio::pausedEffectTail, mode + " cut off its effects at Pause");
+                long tailCursor = audio.engine.heads[0].cursor;
+                Thread.sleep(35);
+                if (!audio.pausedEffectTail() || audio.engine.heads[0].cursor != tailCursor) {
+                    throw new AssertionError(mode + " advanced the paused playhead during its effects tail");
+                }
+                awaitOutput(() -> audio.outputIdle, mode + " did not fade to silence");
+                long paused = audio.engine.heads[0].cursor;
+                Thread.sleep(75);
+                if (!audio.active || !audio.outputIdle || audio.outputStarts != streamStarts
+                        || audio.engine.heads[0].cursor != paused) {
+                    throw new AssertionError(mode + " reopened the stream or moved its paused playhead");
+                }
+                System.out.printf(java.util.Locale.US, "%s via %s with native FX bus at %d Hz · u%d m%d%n", mode,
+                        oboe ? "Oboe" : "AudioTrack", audio.outputRate, underruns, misses);
+            }
+            System.out.println((oboe ? "Oboe" : "AudioTrack") + " kept one stream across all play/pause cycles");
+            audio.play(true);
+            Thread.sleep(150);
+            audio.play(false);
+            awaitOutput(audio::pausedEffectTail, "No tail available to test the backend switch");
+            audio.toggleOboe();
+            awaitOutput(() -> audio.outputIdle && audio.oboeActive != oboe && audio.outputStarts == streamStarts + 1,
+                    "Changing backends while paused did not replace the warm stream");
+            audio.keepOutputOpen(false);
+            awaitOutput(() -> !audio.active, "Turning off warm output did not close the paused stream");
+        } finally {
+            audio.close();
+            if (!audio.awaitClosed(1000)) throw new AssertionError("Audio worker did not close");
+        }
+    }
+
+    private static void awaitOutput(java.util.function.BooleanSupplier ready, String failure)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + 1_500_000_000L;
+        while (!ready.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5);
+        if (!ready.getAsBoolean()) throw new AssertionError(failure);
+    }
+
+    private static void applyWetEffects(NoutEngine engine) {
+        applyWetEffects(engine, false);
+    }
+
+    private static void applyWetEffects(NoutEngine engine, boolean shortTail) {
+        NoutEffects.Settings effects = new NoutEffects.Settings();
+        effects.delayField = true;
+        effects.delaySpread = 85;
+        effects.delayMotion = 72;
+        effects.feedback = 70;
+        effects.algorithm = NoutEffects.PLATE;
+        effects.decay = 64;
+        if (shortTail) {
+            effects.delayTime = 35;
+            effects.feedback = 18;
+            effects.decay = 3;
+        }
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            effects.delay[head] = 74;
+            effects.reverb[head] = 62;
+        }
+        engine.setEffects(effects);
+        engine.layers().move(.66f, .61f, false);
+    }
+
+    private static void setupWetHeads(NoutEngine engine, Session session, boolean mixed) {
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            NoutPlayback.Settings settings = new NoutPlayback.Settings();
+            settings.mode = !mixed || head == 1 || head == 2 ? NoutPlayback.Mode.GRAINS
+                    : head == 0 ? NoutPlayback.Mode.LOOP : NoutPlayback.Mode.PULSAR;
+            settings.size = 120;
+            settings.density = 240;
+            settings.pitch = head * 5 - 7;
+            settings.spray = 20;
+            settings.spread = 100;
+            settings.scatter = 100;
+            settings.reverse = 50;
+            float radius = head + .45f < NoutEngine.COUNT - 1 ? head + .45f : 2.55f;
+            float phase = .11f + head * .21f;
+            float rate = (head & 1) == 0 ? 1f : -.75f;
+            engine.resetPosition(head, radius, phase, rate);
+            engine.setMixer(head, -16, 0, false, false);
+            engine.setPlayback(head, settings);
+            if (session != null) {
+                session.setPosition(head, radius, phase);
+                session.setRate(head, rate);
+                session.setMixer(head, engine.heads[head].level, 0, false, false);
+                session.setMode(head, settings);
+            }
+        }
+        applyWetEffects(engine);
+        engine.prepare(48_000);
+        if (session != null) session.prepare(48_000, engine.heads);
+    }
+
+    private static void verifyWetHeadTaps() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+        Session session = openSession(samples);
+        if (session == null) throw new AssertionError("Native head taps unavailable");
+        NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+        try {
+            setupWetHeads(reference, null, true);
+            setupWetHeads(hybrid, session, true);
+            short[] javaOutput = new short[NoutEngine.BLOCK * 2];
+            short[] nativeOutput = new short[NoutEngine.BLOCK * 2];
+            NoutWave.Sample original = samples[1];
+            NoutWave.Sample bogus = new NoutWave.Sample(
+                    new short[original.pcm.length], original.rate, original.channels);
+            int maximum = 0, firstMismatch = -1;
+            long energy = 0, rejectedBefore = 0;
+            long ownedBeforeHand = 0, ownedBeforeFallback = 0;
+            NoutEngine.Motion motion = new NoutEngine.Motion(
+                    new float[]{.3f, .8f, 1.42f}, new float[]{.98f, .13f, .63f}, 510, null);
+            for (int block = 0; block < 480; block++) {
+                switch (block) {
+                    case 80:
+                        reference.setMotion(0, motion, true);
+                        hybrid.setMotion(0, motion, true);
+                        reference.setMotion(1, motion, true);
+                        hybrid.setMotion(1, motion, true);
+                        break;
+                    case 105:
+                        reference.layers().move(0, 0, false);
+                        hybrid.layers().move(0, 0, false);
+                        break;
+                    case 165:
+                        rejectedBefore = session.rejectedTaps;
+                        session.installSample(1, session.prepareSample(bogus));
+                        break;
+                    case 215:
+                        if (session.rejectedTaps <= rejectedBefore) {
+                            throw new AssertionError("Different native ring PCM was not rejected");
+                        }
+                        session.installSample(1, session.prepareSample(original));
+                        break;
+                    case 260:
+                        reference.setMotion(0, motion, false);
+                        hybrid.setMotion(0, motion, false);
+                        reference.setMotion(1, motion, false);
+                        hybrid.setMotion(1, motion, false);
+                        break;
+                    case 308:
+                        reference.layers().move(.15f, .83f, false);
+                        hybrid.layers().move(.15f, .83f, false);
+                        break;
+                    case 340:
+                        reference.setCuePosition(1, .37f);
+                        hybrid.setCuePosition(1, .37f);
+                        session.setCuePosition(1, .37f);
+                        break;
+                    case 380:
+                    case 397:
+                        boolean held = block == 380;
+                        float radius = held ? 1.2f : -1f, angle = held ? .71f : -1f;
+                        reference.move(1, radius, angle, held, held, true);
+                        hybrid.move(1, radius, angle, held, held, true);
+                        session.mirrorMove(1, hybrid.heads[1], radius, angle, true);
+                        if (held) ownedBeforeHand = session.ownedGrainBlocks;
+                        else if (session.ownedGrainBlocks - ownedBeforeHand > block - 380) {
+                            throw new AssertionError("Native ownership continued during touch");
+                        }
+                        break;
+                    case 432:
+                        ownedBeforeFallback = session.ownedGrainBlocks;
+                        break;
+                    case 448:
+                        if (session.ownedGrainBlocks - ownedBeforeFallback < 16) {
+                            throw new AssertionError("Grains did not resume native ownership after touch");
+                        }
+                        session.allowHeadTaps = false;
+                        break;
+                    default:
+                        break;
+                }
+                int touched = block >= 380 && block < 397 ? 1 << 1 : 0;
+                reference.render(javaOutput, true, touched);
+                hybrid.render(nativeOutput, true, touched, session);
+                assertGrainState(reference.heads[1], hybrid.heads[1], block, 1);
+                assertGrainState(reference.heads[2], hybrid.heads[2], block, 2);
+                for (int sample = 0; sample < javaOutput.length; sample++) {
+                    int delta = Math.abs(javaOutput[sample] - nativeOutput[sample]);
+                    maximum = Math.max(maximum, delta);
+                    if (delta > 1 && firstMismatch < 0) firstMismatch = block;
+                    energy += (long) nativeOutput[sample] * nativeOutput[sample];
+                }
+            }
+            if (energy == 0 || maximum > 1 || session.selectedHeads != 0b0111
+                    || session.skippedHeads != 0b0111 || session.skippedReads < 500
+                    || session.ownedGrainHeads != 0b0110 || session.ownedGrainBlocks < 350
+                    || session.ownedLoopBlocks < 100 || session.directHeadMask != 0b0111
+                    || !session.hasRenderedBus(COMPARE_ONLY)) {
+                throw new AssertionError("Wet mix Δ" + maximum + " at block " + firstMismatch
+                        + " selected=" + session.selectedHeads + " skipped=" + session.skippedHeads
+                        + " direct=" + session.directHeadMask + " tap error=" + session.maximumTapError
+                        + " rejected=" + session.rejectedTaps);
+            }
+            System.out.printf(java.util.Locale.US,
+                    "Wet mix Δ%d/480 blocks · %d native taps · %d native Loop blocks · %d native Grains blocks · %d rejected taps%n",
+                    maximum, session.selectedTaps, session.ownedLoopBlocks, session.ownedGrainBlocks, session.rejectedTaps);
+        } finally {
+            session.close();
+        }
+    }
+
+    private static void verifyOutputBus() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Native output bus unavailable");
+            NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+            NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+            setupWetHeads(reference, null, true);
+            setupWetHeads(hybrid, null, true);
+            short[] expected = new short[Session.HEAD_SAMPLES], actual = new short[expected.length];
+            int maximum = 0, firstMismatch = -1, dryCeiling = 0;
+            float tail = 0;
+            for (int block = 0; block < 720; block++) {
+                if (block == 65 || block == 290) {
+                    int db = block == 65 ? 18 : -18;
+                    reference.setOutputDb(db);
+                    hybrid.setOutputDb(db);
+                }
+                if (block == 120 || block == 190 || block == 222) {
+                    NoutEffects.Settings next = new NoutEffects.Settings();
+                    next.delayTime = 115;
+                    next.feedback = 23;
+                    next.pingPong = 43;
+                    next.delayReturn = 84;
+                    next.delayField = block == 120;
+                    next.delaySpread = 69;
+                    next.delayMotion = 81;
+                    next.algorithm = NoutEffects.ROOM;
+                    next.decay = 12;
+                    next.predelay = 0;
+                    next.damping = 11900;
+                    next.reverbReturn = 71;
+                    if (block != 222) {
+                        next.delay[0] = 97;
+                        next.reverb[1] = 69;
+                    }
+                    reference.setEffects(next);
+                    hybrid.setEffects(next);
+                }
+                if (block == 555) {
+                    applyWetEffects(reference);
+                    applyWetEffects(hybrid);
+                    reference.prepare(44_100);
+                    hybrid.prepare(44_100);
+                }
+                boolean playing = block < 235 || block >= 555;
+                reference.render(expected, playing, 0);
+                hybrid.render(actual, playing, 0);
+                for (int sample = 0; sample < expected.length; sample++) {
+                    int difference = Math.abs(expected[sample] - actual[sample]);
+                    if (difference > 1 && firstMismatch < 0) firstMismatch = block;
+                    maximum = Math.max(maximum, difference);
+                    dryCeiling = Math.max(dryCeiling, Math.abs(actual[sample]));
+                }
+                if (block >= 235 && block < 555) {
+                    tail = Math.max(tail, hybrid.fxPeak(false) + hybrid.fxPeak(true));
+                }
+                if (Math.abs(reference.fxPeak(false) - hybrid.fxPeak(false)) > .000002f
+                        || Math.abs(reference.fxPeak(true) - hybrid.fxPeak(true)) > .000002f
+                        || Math.abs(reference.outputPeak - hybrid.outputPeak) > .000002f
+                        || Math.abs(reference.outputRms - hybrid.outputRms) > .000002f) {
+                    throw new AssertionError("Output bus meter difference at block " + block);
+                }
+            }
+            if (maximum > 1 || tail <= 0 || dryCeiling > 29204 || !session.hasRenderedBus(COMPARE_ONLY)) {
+                throw new AssertionError("Output bus Δ" + maximum + " at " + firstMismatch
+                        + " ceiling=" + dryCeiling + " tail=" + tail);
+            }
+            verifyLimiter(session);
+            System.out.println("Native output bus Δ" + maximum + "/720 blocks · tails, meters and limiter verified");
+        }
+    }
+
+    private static void verifyLimiter(Session session) {
+        if (!session.prepareBus(48_000, new NoutEffects.Settings(), 1)) {
+            throw new AssertionError("Native limiter unavailable");
+        }
+        float[] source = new float[Session.HEAD_SAMPLES * NoutEngine.COUNT];
+        short[] pcm = new short[Session.HEAD_SAMPLES];
+        float[] meters = new float[4 + NoutEngine.COUNT];
+        for (int sample = 0; sample < pcm.length; sample += 2) {
+            source[sample] = 40_000;
+            source[sample + 1] = -20_000;
+        }
+        if (session.renderBus(source, 1, 0, 1, null, null, 1, pcm, meters) < 0
+                || pcm[0] != 29204 || pcm[1] != -14602) {
+            throw new AssertionError("Limiter did not link the two channels at the expected ceiling");
+        }
+        java.util.Arrays.fill(source, 0, pcm.length, 10_000);
+        session.renderBus(source, 1, 0, 1, null, null, 1, pcm, meters);
+        int onset = pcm[0];
+        for (int block = 1; block < 20; block++) session.renderBus(source, 1, 0, 1, null, null, 1, pcm, meters);
+        if (onset < 7300 || onset > 7310 || pcm[0] < 9490 || pcm[0] > 9580) {
+            throw new AssertionError("Limiter release changed: " + onset + " to " + pcm[0]);
+        }
+    }
+
+    private static void verifyLayerReaders() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Native Layers unavailable");
+            NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+            NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+            setupWetHeads(reference, null, true);
+            setupWetHeads(hybrid, null, true);
+            NoutLayerMotion.Take motion = new NoutLayerMotion.Take(550,
+                    new float[]{.19f, .8f, .34f}, new float[]{.19f, .57f, .9f});
+            short[] expected = new short[Session.HEAD_SAMPLES], actual = new short[expected.length];
+            int maximum = 0, first = -1;
+            for (int block = 0; block < 600; block++) {
+                if (block == 0 || block == 155 || block == 300) {
+                    NoutEffects.Settings patch = new NoutEffects.Settings();
+                    setLayerCorners(patch, block == 155);
+                    reference.setEffects(patch);
+                    hybrid.setEffects(patch);
+                } else if (block == 75) {
+                    reference.layers().setMotion(0, motion, true);
+                    hybrid.layers().setMotion(0, motion, true);
+                    reference.layers().move(1, .82f, .16f, false);
+                    hybrid.layers().move(1, .82f, .16f, false);
+                    reference.layers().move(2, .12f, .84f, false);
+                    hybrid.layers().move(2, .12f, .84f, false);
+                } else if (block == 245) {
+                    reference.layers().setAmount(1, 0);
+                    hybrid.layers().setAmount(1, 0);
+                } else if (block == 335) {
+                    reference.prepare(44_100);
+                    hybrid.prepare(44_100);
+                } else if (block == 380) {
+                    reference.layers().setAmount(1, .63f);
+                    hybrid.layers().setAmount(1, .63f);
+                }
+                reference.render(expected, true, 0);
+                hybrid.render(actual, true, 0);
+                for (int sample = 0; sample < actual.length; sample++) {
+                    int difference = Math.abs(expected[sample] - actual[sample]);
+                    maximum = Math.max(maximum, difference);
+                    if (difference > 1 && first < 0) first = block;
+                }
+            }
+            if (maximum > 1 || session.renderedLayerBlocks != 600) {
+                throw new AssertionError("Native Layers Δ" + maximum + " at " + first
+                        + ", processed " + session.renderedLayerBlocks + " blocks");
+            }
+            System.out.println("Native Layers Δ" + maximum + "/600 blocks · every corner effect and independent head motion");
+        }
+    }
+
+    private static void setLayerCorners(NoutEffects.Settings patch, boolean repeats) {
+        NoutLayerPatch.Effect[] effects = repeats
+                ? NoutLayerPatch.DEFAULTS
+                : new NoutLayerPatch.Effect[]{NoutLayerPatch.Effect.FILTER, NoutLayerPatch.Effect.ROTARY,
+                NoutLayerPatch.Effect.PITCH, NoutLayerPatch.Effect.BLUR};
+        for (int i = 0; i < effects.length; i++) patch.layers.corners[i] = new NoutLayerPatch.Corner(effects[i]);
+        if (!repeats) {
+            patch.layers.corners[2].values[0] = 11;
+            patch.layers.corners[2].values[2] = 68;
+            patch.layers.corners[3].values[0] = 77;
+        }
+    }
+
+    private static void verifyTransportFade() {
+        short[] reference = new short[Session.HEAD_SAMPLES], nativePcm = new short[reference.length];
+        for (int rate : new int[]{44_100, 48_000, 96_000}) {
+            int frames = rate / 200;
+            for (int direction : new int[]{1, -1}) {
+                int position = direction > 0 ? 0 : frames;
+                int previous = direction > 0 ? 0 : 24_000;
+                for (int block = 0; block < 3; block++) {
+                    java.util.Arrays.fill(reference, (short) 24_000);
+                    java.util.Arrays.fill(nativePcm, (short) 24_000);
+                    NoutTransportFade.apply(reference, position, direction, frames);
+                    if (!fadeTransport(nativePcm, position, direction, frames)
+                            || !java.util.Arrays.equals(reference, nativePcm)) {
+                        throw new AssertionError("Transport ramp parity failed at " + rate);
+                    }
+                    for (int sample = 0; sample < nativePcm.length; sample += 2) {
+                        int value = nativePcm[sample];
+                        if ((value - previous) * direction < 0 || nativePcm[sample + 1] != value
+                                || Math.abs(value - previous) > 175) {
+                            throw new AssertionError("Transport ramp discontinuity at " + rate);
+                        }
+                        previous = value;
+                    }
+                    position = Math.max(0, Math.min(frames, position + direction * NoutEngine.BLOCK));
+                }
+                if (previous != (direction > 0 ? 24_000 : 0)) {
+                    throw new AssertionError("Transport ramp failed to reach its endpoint");
+                }
+            }
+        }
+        System.out.println("5 ms transport fades matched at 44.1, 48 and 96 kHz");
+    }
+
+    private static void verifyPauseTails() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        short[] sustained = new short[48_000];
+        for (int frame = 0; frame < sustained.length; frame++) {
+            sustained[frame] = (short) Math.round(12_000 * Math.sin(2 * Math.PI * frame / 240));
+        }
+        samples[0] = new NoutWave.Sample(sustained, 48_000, 1);
+        for (boolean echo : new boolean[]{true, false}) {
+            try (Session session = openSession(samples)) {
+                if (session == null) throw new AssertionError("Native pause effects unavailable");
+                NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+                NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+                NoutEffects.Settings settings = new NoutEffects.Settings();
+                settings.delayTime = 190;
+                settings.feedback = 0;
+                settings.predelay = 8;
+                settings.decay = 6;
+                if (echo) settings.delay[0] = 100;
+                else settings.reverb[0] = 100;
+                for (NoutEngine engine : new NoutEngine[]{reference, hybrid}) {
+                    engine.resetPosition(0, 0, .19f, 1);
+                    for (int head = 0; head < NoutEngine.COUNT; head++) {
+                        engine.setMixer(head, -8, 0, head != 0, false);
+                    }
+                    engine.setOutputDb(-10);
+                    engine.setEffects(settings);
+                    engine.prepare(48_000);
+                }
+                short[] expected = new short[Session.HEAD_SAMPLES], actual = new short[expected.length];
+                NoutTransportFade fade = new NoutTransportFade();
+                fade.prepare(48_000, true);
+                for (int block = 0; block <= 12; block++) {
+                    boolean playing = block < 12;
+                    boolean transport = fade.transport(playing);
+                    float[] envelope = fade.inputEnvelope(playing, false);
+                    reference.render(expected, transport, 0, null, envelope);
+                    hybrid.render(actual, transport, 0, null, envelope);
+                    checkPauseTailPcm(expected, actual);
+                }
+                if (!fade.silent() || !hybrid.effectTail()) throw new AssertionError("Pause lost the pending wet tail");
+                if (echo) {
+                    for (int sample = actual.length - 32; sample < actual.length; sample++) {
+                        if (actual[sample] != 0) throw new AssertionError("Dry sound continued past the pause fade");
+                    }
+                    if (hybrid.fxPeak(false) != 0) throw new AssertionError("Delay arrived before Pause");
+                }
+                long cursor = hybrid.heads[0].cursor;
+                int tailBlocks = 0, firstAudible = -1, tailPeak = 0;
+                while (hybrid.effectTail() && tailBlocks < 240) {
+                    reference.render(expected, false, 0);
+                    hybrid.render(actual, false, 0);
+                    checkPauseTailPcm(expected, actual);
+                    if (hybrid.heads[0].cursor != cursor || reference.heads[0].cursor != cursor) {
+                        throw new AssertionError("Playhead advanced during the paused wet tail");
+                    }
+                    for (short value : actual) {
+                        int magnitude = Math.abs(value);
+                        tailPeak = Math.max(tailPeak, magnitude);
+                        if (magnitude > 20 && firstAudible < 0) firstAudible = tailBlocks;
+                    }
+                    tailBlocks++;
+                }
+                if (hybrid.effectTail() || reference.effectTail() || tailPeak <= 20
+                        || echo && firstAudible < 20) {
+                    throw new AssertionError((echo ? "Delay" : "Reverb") + " tail peak " + tailPeak
+                            + " after " + tailBlocks + " blocks, first audible " + firstAudible
+                            + ", pending=" + hybrid.effectTail() + "/" + reference.effectTail());
+                }
+                System.out.printf(java.util.Locale.US, "%s tail after Pause · first signal block %d · %d tail blocks%n",
+                        echo ? "Delay" : "Reverb", firstAudible, tailBlocks);
+            }
+        }
+    }
+
+    private static void checkPauseTailPcm(short[] reference, short[] hybrid) {
+        for (int index = 0; index < reference.length; index++) {
+            if (Math.abs(reference[index] - hybrid[index]) > 1) {
+                throw new AssertionError("Native and reference pause fades or tails differ");
+            }
+        }
+    }
+
+    private static void verifyPlaybackReaders() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        for (NoutWave.Sample sample : samples) {
+            sample.prepareWavesets();
+            sample.prepareFormants();
+        }
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Native playback readers unavailable");
+            session.allowHeadTaps = false;
+            NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+            NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+            NoutPlayback.Settings wave = new NoutPlayback.Settings();
+            wave.mode = NoutPlayback.Mode.WAVESETS;
+            wave.waveGroup = 3;
+            wave.waveDepth = 81;
+            NoutPlayback.Settings formant = new NoutPlayback.Settings();
+            formant.mode = NoutPlayback.Mode.FORMANT;
+            formant.formantTune = 76;
+            formant.formantRough = 71;
+            formant.formantSub = 60;
+            formant.formantShift = 8;
+            NoutPlayback.Settings pulsar = new NoutPlayback.Settings();
+            pulsar.mode = NoutPlayback.Mode.PULSAR;
+            pulsar.pulsar.jitter = 79;
+            pulsar.pulsar.spray = 47;
+            pulsar.pulsar.reverse = 29;
+            pulsar.pulsar.burst = 2;
+            pulsar.pulsar.omit = 14;
+            for (NoutEngine engine : new NoutEngine[]{reference, hybrid}) {
+                engine.resetPosition(0, .48f, .12f, -.7f);
+                engine.resetPosition(1, 1.64f, .39f, 1.5f);
+                engine.resetPosition(2, 2.19f, .83f, .85f);
+                engine.setMixer(3, -18, 0, true, false);
+                engine.setMixer(1, -13, -43, false, false);
+                engine.setPlayback(0, wave);
+                engine.setPlayback(1, formant);
+                engine.setPlayback(2, pulsar);
+                applyWetEffects(engine);
+                engine.setOutputDb(-9);
+                engine.prepare(48_000);
+            }
+            session.prepare(48_000, hybrid.heads);
+            short[] expected = new short[Session.HEAD_SAMPLES], actual = new short[expected.length];
+            int maximum = 0, first = -1, visualDifference = -1;
+            for (int block = 0; block < 620; block++) {
+                if (block % 40 == 0) {
+                    NoutPlayback.Settings settings = new NoutPlayback.Settings(wave);
+                    settings.waveProcess = (block / 40) % 10;
+                    settings.waveOrder = (block / 40) % 4;
+                    settings.waveDetail = (block / 40) % 5;
+                    reference.setPlayback(0, settings);
+                    hybrid.setPlayback(0, settings);
+                }
+                if (block == 110 || block == 130 || block == 311 || block == 325) {
+                    boolean held = block == 110 || block == 311;
+                    reference.move(0, held ? 1.49f : -1, held ? .86f : -1, held, held, true);
+                    hybrid.move(0, held ? 1.49f : -1, held ? .86f : -1, held, held, true);
+                }
+                if (block == 165) {
+                    NoutPlayback.Settings frozen = new NoutPlayback.Settings(formant);
+                    frozen.formantFreeze = true;
+                    frozen.formantShift = -10;
+                    reference.setPlayback(1, frozen);
+                    hybrid.setPlayback(1, frozen);
+                } else if (block == 280) {
+                    reference.updateSample(2, samples[0]);
+                    hybrid.updateSample(2, samples[0]);
+                    session.installSample(2, session.prepareSample(samples[0]));
+                } else if (block == 510) {
+                    reference.prepare(44_100);
+                    hybrid.prepare(44_100);
+                    session.prepare(44_100, hybrid.heads);
+                }
+                boolean playing = block < 310 || block >= 328;
+                int touched = block >= 110 && block < 130 || block >= 311 && block < 325 ? 1 : 0;
+                reference.render(expected, playing, touched);
+                hybrid.render(actual, playing, touched, session);
+                for (int sample = 0; sample < actual.length; sample++) {
+                    int difference = Math.abs(expected[sample] - actual[sample]);
+                    maximum = Math.max(maximum, difference);
+                    if (difference > 1 && first < 0) first = block;
+                }
+                if (visualDifference < 0 && (reference.heads[0].cursor != hybrid.heads[0].cursor
+                        || reference.heads[0].visual.waves != hybrid.heads[0].visual.waves
+                        || reference.heads[1].visual.formant != hybrid.heads[1].visual.formant
+                        || reference.heads[2].visual.pulsar != hybrid.heads[2].visual.pulsar)) visualDifference = block;
+            }
+            if (maximum > 1 || visualDifference >= 0 || session.renderedReaderModes != 0b11100) {
+                throw new AssertionError("Native playback readers Δ" + maximum + " at " + first
+                        + ", visual mismatch at " + visualDifference + ", modes=" + session.renderedReaderModes);
+            }
+            System.out.println("Wavesets, Formant and Pulsar Δ" + maximum + "/620 blocks · controls, visuals and samples");
+        }
+    }
+
+    private static void assertGrainState(NoutEngine.Head reference, NoutEngine.Head hybrid,
+                                         int block, int head) {
+        if (reference.cursor != hybrid.cursor || reference.grainDensity != hybrid.grainDensity
+                || reference.motionPhase != hybrid.motionPhase
+                || reference.events.remaining != hybrid.events.remaining
+                || reference.events.randomState() != hybrid.events.randomState()) {
+            throw new AssertionError("Grains clock or scheduler changed at " + block + " head " + head);
+        }
+        for (int index = 0; index < reference.events.voices.length; index++) {
+            if (reference.visual.grains.get(index) != hybrid.visual.grains.get(index)) {
+                throw new AssertionError("Grain cloud changed at " + block + " head " + head
+                        + " voice " + index);
+            }
+        }
+    }
+
+    private static void benchmarkWetHeadTaps() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        double javaP99 = benchmarkWetHeads(samples, false, false);
+        double dualP99 = benchmarkWetHeads(samples, true, false);
+        double hybridP99 = benchmarkWetHeads(samples, true, true);
+        System.out.printf(java.util.Locale.US,
+                "Four wet Grains p99 · Java %.3f ms · dual %.3f ms · native Grains state %.3f ms%n",
+                javaP99, dualP99, hybridP99);
+    }
+
+    private static double benchmarkWetHeads(NoutWave.Sample[] samples, boolean useNative, boolean skipReads) {
+        Session session = useNative ? openSession(samples) : null;
+        if (useNative && session == null) throw new AssertionError("Native benchmark unavailable");
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR, session);
+        try {
+            if (session != null) session.allowReadSkipping = skipReads;
+            setupWetHeads(engine, session, false);
+            short[] output = new short[NoutEngine.BLOCK * 2];
+            for (int block = 0; block < 300; block++) engine.render(output, true, 0, session);
+            long[] timings = new long[960];
+            for (int block = 0; block < timings.length; block++) {
+                long start = System.nanoTime();
+                engine.render(output, true, 0, session);
+                timings[block] = System.nanoTime() - start;
+            }
+            if (session != null && (session.selectedHeads != 0b1111 || session.rejectedTaps != 0
+                    || skipReads && session.ownedGrainBlocks < 3500)) {
+                throw new AssertionError("Wet Grains benchmark did not use the expected taps");
+            }
+            java.util.Arrays.sort(timings);
+            return timings[(int) (timings.length * .99)] / 1_000_000.0;
+        } finally {
+            if (session != null) session.close();
+        }
+    }
+
+    private static void verifyLiveGrains() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR);
+        Session session = openSession(samples);
+        if (session == null) throw new AssertionError("Native Grains session unavailable");
+        try {
+            NoutPlayback.Settings[] settings = new NoutPlayback.Settings[NoutEngine.COUNT];
+            for (int head = 0; head < settings.length; head++) {
+                NoutPlayback.Settings grains = settings[head] = new NoutPlayback.Settings();
+                grains.mode = NoutPlayback.Mode.GRAINS;
+                grains.size = 120;
+                grains.density = 240;
+                grains.pitch = head * 6 - 7;
+                grains.spray = 20;
+                grains.spread = 100;
+                grains.scatter = 100;
+                grains.reverse = 50;
+                grains.grainWindow = head;
+                float radius = head < 3 ? head + .45f : head;
+                float phase = head * .23f + .11f;
+                float rate = (head & 1) == 0 ? 1.0f : -.75f;
+                engine.resetPosition(head, radius, phase, rate);
+                session.setPosition(head, radius, phase);
+                session.setRate(head, rate);
+                engine.setMixer(head, -15, 0, false, false);
+                session.setMixer(head, engine.heads[head].level, 0, false, false);
+                engine.setPlayback(head, grains);
+                session.setMode(head, grains);
+            }
+            session.setOutputGain((float) Math.pow(10, NoutEngine.OUTPUT_DEFAULT_DB / 20.0));
+            engine.prepare(48_000);
+            session.prepare(48_000, engine.heads);
+            short[] block = new short[NoutEngine.BLOCK * 2];
+            long[] renderTimes = new long[512];
+            int maximum = 0, firstMismatch = -1;
+            long energy = 0;
+            for (int index = 0; index < 512; index++) {
+                if (index == 80) {
+                    engine.matchSource(1, true);
+                    session.setSourceGain(1, samples[1].matchedGain());
+                } else if (index == 116) {
+                    engine.setLoopSeam(36, 12);
+                    session.setLoopSeam(36, 12 * .01f);
+                } else if (index == 164) {
+                    NoutPlayback.Settings frozen = new NoutPlayback.Settings(settings[2]);
+                    frozen.freeze = true;
+                    frozen.grainWindow = 4;
+                    engine.setPlayback(2, frozen);
+                    session.setMode(2, frozen);
+                } else if (index == 210) {
+                    engine.setRate(1, .85f);
+                    session.setRate(1, .85f);
+                } else if (index == 244) {
+                    engine.setMotion(0, new NoutEngine.Motion(
+                            new float[]{.4f, 1.7f, 2.1f}, new float[]{.96f, .14f, .67f}, 444, null), true);
+                } else if (index == 306 || index == 330) {
+                    boolean held = index == 306;
+                    float radius = held ? 1.2f : -1, phase = held ? .71f : -1;
+                    engine.move(0, radius, phase, held, held, true, index * 6L, Float.NaN);
+                    session.mirrorMove(0, engine.heads[0], radius, phase, true);
+                } else if (index == 380) {
+                    engine.prepare(44_100);
+                    session.prepare(44_100, engine.heads);
+                }
+                int touched = index >= 306 && index < 330 ? 1 : 0;
+                long started = System.nanoTime();
+                engine.render(block, true, touched);
+                int delta = session.render(block, true, touched, 3, engine);
+                renderTimes[index] = System.nanoTime() - started;
+                if (delta < 0) throw new AssertionError("Grains block missing: " + index);
+                if (delta > 1 && firstMismatch < 0) firstMismatch = index;
+                maximum = Math.max(maximum, delta);
+                for (short value : block) energy += (long) value * value;
+            }
+            if (energy == 0 || maximum > 1) {
+                throw new AssertionError("Live Grains Δ" + maximum + " starting at block " + firstMismatch);
+            }
+            java.util.Arrays.sort(renderTimes);
+            System.out.printf(java.util.Locale.US,
+                    "Live Grains Δ%d/512 blocks, four heads and 44.1 kHz reopen · combined p99 %.3f ms%n",
+                    maximum, renderTimes[506] / 1_000_000.0);
+        } finally {
+            session.close();
+        }
+    }
+
+    private static int motionParity() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR);
+        Session session = openSession(samples);
+        if (session == null) return -1;
+        try {
+            for (int head = 0; head < NoutEngine.COUNT; head++) {
+                engine.setMixer(head, -15, 0, head > 1, false);
+                session.setMixer(head, engine.heads[head].level, 0, head > 1, false);
+                engine.resetPosition(head, head + .15f * (head < 3 ? 1 : 0), .95f, 1f);
+                session.setPosition(head, engine.heads[head].radius, .95f);
+                session.setRate(head, 1f);
+            }
+            engine.setLoopSeam(41, 17);
+            session.setLoopSeam(41, .17f);
+            session.setOutputGain((float) Math.pow(10, NoutEngine.OUTPUT_DEFAULT_DB / 20.0));
+            engine.prepare(48_000);
+            session.prepare(48_000, engine.heads);
+            NoutEngine.MotionClock clock = new NoutEngine.MotionClock("fixture", 432);
+            NoutEngine.Motion a = new NoutEngine.Motion(
+                    new float[]{.15f, 1.82f, 2.65f}, new float[]{.94f, .08f, .27f, .54f}, 432, clock);
+            NoutEngine.Motion b = new NoutEngine.Motion(
+                    new float[]{2.1f, .8f, 1.25f}, null, 432, clock);
+            engine.setMotion(0, a, true);
+            engine.setMotion(1, b, true);
+            short[] block = new short[NoutEngine.BLOCK * 2];
+            int maximum = 0;
+            for (int index = 0; index < 320; index++) {
+                if (index == 180) engine.setMotion(0, a, false);
+                if (index == 208) engine.setMotion(0, a, true);
+                engine.render(block, true, 0);
+                int delta = session.render(block, true, 0, 2, engine);
+                if (delta < 0) return -1;
+                maximum = Math.max(maximum, delta);
+            }
+            return maximum;
+        } finally {
+            session.close();
+        }
+    }
+
+    private static int tapeParity() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR);
+        Session session = openSession(samples);
+        if (session == null) return -1;
+        try {
+            for (int head = 0; head < NoutEngine.COUNT; head++) {
+                int db = head == 0 ? -15 : -48;
+                engine.setMixer(head, db, 0, head != 0, false);
+                session.setMixer(head, engine.heads[head].level, 0, head != 0, false);
+            }
+            engine.resetPosition(0, .35f, .98f, 1f);
+            session.setPosition(0, .35f, .98f);
+            engine.setOutputDb(12);
+            session.setOutputGain((float) Math.pow(10, 12 / 20.0));
+            short[] output = new short[NoutEngine.BLOCK * 2];
+            int maximum = 0;
+            for (int stage = 0; stage < 6; stage++) {
+                boolean running = stage == 5;
+                boolean held = stage < 4;
+                if (stage != 1 && !running) {
+                    float radius = held ? stage == 3 ? .8f : .35f : -1f;
+                    float phase = held ? .3f : -1f;
+                    float velocity = stage == 0 ? .45f : stage == 3 ? -.6f : 0f;
+                    engine.move(0, radius, phase, held, held, false, 1_000 + stage * 250, velocity);
+                    session.mirrorMove(0, engine.heads[0], radius, phase, false);
+                }
+                if (stage == 0 || stage == 1 || running) {
+                    int rate = stage == 1 ? 44_100 : 48_000;
+                    engine.prepare(rate);
+                    session.setOutputRate(rate);
+                }
+                for (int block = 0; block < 48; block++) {
+                    int touched = held ? 1 : 0;
+                    engine.render(output, running, touched);
+                    int delta = session.render(output, running, touched, held ? 2 : 1);
+                    if (delta < 0) return -1;
+                    maximum = Math.max(maximum, delta);
+                }
+            }
+            return maximum;
+        } finally {
+            session.close();
+        }
+    }
+
+    private static String loopParity() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR);
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            engine.setMixer(head, head == 0 ? -11 : -48, 0, head != 0, false);
+        }
+        engine.resetPosition(0, .35f, .18f, 1f);
+        int blocks = 48;
+        short[] javaOutput = new short[blocks * NoutEngine.BLOCK * 2];
+        short[] block = new short[NoutEngine.BLOCK * 2];
+        for (int index = 0; index < blocks; index++) {
+            engine.render(block, true, 0);
+            System.arraycopy(block, 0, javaOutput, index * block.length, block.length);
+        }
+        short[][] pcm = new short[samples.length][];
+        int[] rates = new int[samples.length], channels = new int[samples.length];
+        for (int index = 0; index < samples.length; index++) {
+            pcm[index] = samples[index].pcm;
+            rates[index] = samples[index].rate;
+            channels[index] = samples[index].channels;
+        }
+        short[] nativeOutput = nativeRenderLoop(pcm, rates, channels,
+                blocks * NoutEngine.BLOCK);
+        if (nativeOutput == null || nativeOutput.length != javaOutput.length) return "Loop fixture failed";
+        int maximum = 0;
+        long energy = 0;
+        for (int index = 0; index < javaOutput.length; index++) {
+            int difference = nativeOutput[index] - javaOutput[index];
+            maximum = Math.max(maximum, Math.abs(difference));
+            energy += (long) difference * difference;
+        }
+        double rms = Math.sqrt(energy / (double) javaOutput.length);
+        return String.format(java.util.Locale.US, "Loop Δ%d/%.2f", maximum, rms);
+    }
+
+    private static String grainParity() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR);
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            engine.setMixer(head, head == 0 ? -11 : -48, 0, head != 0, false);
+        }
+        NoutPlayback.Settings settings = new NoutPlayback.Settings();
+        settings.mode = NoutPlayback.Mode.GRAINS;
+        settings.size = 120;
+        settings.density = 240;
+        settings.spray = 20;
+        settings.pitch = -7;
+        settings.spread = 100;
+        settings.scatter = 100;
+        settings.reverse = 50;
+        engine.setPlayback(0, settings);
+        engine.resetPosition(0, .45f, .11f, 1f);
+        int blocks = 48;
+        short[] javaOutput = new short[blocks * NoutEngine.BLOCK * 2];
+        short[] block = new short[NoutEngine.BLOCK * 2];
+        for (int index = 0; index < blocks; index++) {
+            engine.render(block, true, 0);
+            System.arraycopy(block, 0, javaOutput, index * block.length, block.length);
+        }
+        short[][] pcm = new short[samples.length][];
+        int[] rates = new int[samples.length], channels = new int[samples.length];
+        for (int index = 0; index < samples.length; index++) {
+            pcm[index] = samples[index].pcm;
+            rates[index] = samples[index].rate;
+            channels[index] = samples[index].channels;
+        }
+        short[] nativeOutput = nativeRenderGrains(pcm, rates, channels,
+                blocks * NoutEngine.BLOCK);
+        if (nativeOutput == null || nativeOutput.length != javaOutput.length) return "Grain fixture failed";
+        int maximum = 0;
+        long energy = 0;
+        for (int index = 0; index < javaOutput.length; index++) {
+            int difference = nativeOutput[index] - javaOutput[index];
+            maximum = Math.max(maximum, Math.abs(difference));
+            energy += (long) difference * difference;
+        }
+        double rms = Math.sqrt(energy / (double) javaOutput.length);
+        return String.format(java.util.Locale.US, "Grain Δ%d/%.2f", maximum, rms);
+    }
+
+    private static native String nativeProbe();
+    private static native boolean nativeFadeTransport(short[] pcm, int position, int direction, int frames);
+    private static native long nativeRenderReader(long session, int head, int mode, int reset, int first, int end,
+                                                   double[] frames, double[] phase, int[] options, float[] settings,
+                                                   float[] gain, float[] step, double overlap, float[] mix);
+    private static native long nativeOpenOutput(int[] config);
+    private static native boolean nativeStartOutput(long output);
+    private static native int nativeEnqueueOutput(long output, short[] pcm);
+    private static native int nativeOutputUnderruns(long output);
+    private static native int nativeRecoverOutputStart(long output);
+    private static native void nativeCloseOutput(long output);
+    private static native long nativeCreateSession(short[][] pcm, int[] rates, int[] channels,
+                                                    Object[][] analysis, int outputRate);
+    private static native long nativePrepareSample(short[] pcm, int rate, int channels, Object[] analysis);
+    private static native boolean nativeInstallPreparedSample(long session, int ring, long sample);
+    private static native void nativeCloseSession(long session);
+    private static native boolean nativePrepareBus(long session, int rate, int[] settings, float gain);
+    private static native void nativeConfigureBus(long session, int[] settings);
+    private static native void nativeClearBusTails(long session);
+    private static native int nativeRenderBus(long session, float[] heads, int javaHeads, int nativeHeads,
+                                              int audibleHeads, int[] slots, float[] envelopes, int sounding,
+                                              int replaced, float[] inputGain, float targetGain,
+                                              short[] pcm, float[] meters);
+    private static native int nativeRenderSession(long session, short[] reference, int frames,
+                                                  int comparisonKind, boolean transport,
+                                                  int touchedHeads, int motionMask,
+                                                  float[] motion, int grainLimit);
+    private static native int nativeRenderTaps(long session, float[] taps, double[] headStates,
+                                               int wanted, int headOwners, boolean directTaps, boolean transport,
+                                               int touchedHeads, int motionMask, float[] motion,
+                                               int grainLimit);
+    private static native String nativeSessionStatus(long session);
+    private static native void nativeSetSessionOutputRate(long session, int rate);
+    private static native void nativeSetSessionPreparedHead(long session, int head,
+            float radius, float speed, double[] phase, double[] beforeSeek, double scrubPhase,
+            int grainRandom);
+    private static native void nativeSetSessionOutputGain(long session, float gain);
+    private static native void nativeSetSessionSourceGain(long session, int ring, float gain);
+    private static native void nativeSetSessionLoopSeam(long session, int milliseconds, float duck);
+    private static native void nativeSetSessionMixer(long session, int head, float level, float pan,
+                                                     boolean muted, boolean solo);
+    private static native void nativeSetSessionPosition(long session, int head, float radius, float phase);
+    private static native void nativeSetSessionCuePosition(long session, int head, float phase);
+    private static native void nativeSetSessionRate(long session, int head, float rate);
+    private static native void nativeSetSessionMode(long session, int head, int mode, int flags);
+    private static native void nativeSetSessionGrains(long session, int head, int size, int density,
+            int spray, int spread, int scatter, int reverse, float pitchRatio, boolean freeze, int window);
+    private static native void nativeSetSessionScrub(long session, int head, float radius, float phase,
+                                                     float velocity, boolean held,
+                                                     boolean velocityDriven, boolean positionServo,
+                                                     boolean radialHeld, boolean snapRadius,
+                                                     boolean refreshTarget, float cueAngle,
+                                                     boolean grainPreview);
+    private static native short[] nativeRenderLoop(short[][] pcm, int[] rates, int[] channels, int frames);
+    private static native short[] nativeRenderGrains(short[][] pcm, int[] rates, int[] channels, int frames);
+}
+

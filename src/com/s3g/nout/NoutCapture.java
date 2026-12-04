@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -23,6 +24,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -38,6 +40,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** Opt-in, loopback-only USB file transfer over ADB. */
@@ -45,10 +48,13 @@ final class NoutCapture implements AutoCloseable {
     static final int PORT = 37353;
     private static final Pattern TAKE_NAME = Pattern.compile("NOUT-[0-9]{8}-[0-9]{6}-[0-9]{3}\\.(mp4|wav)");
     private static final long MAX_WAV_BYTES = NoutWave.MAX_FRAMES * 8L + 1024 * 1024;
+    private static final String RECORDINGS = "/recordings", SAMPLES = "/library/samples";
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final File recordings, cache;
     private final NoutStore store;
+    private final Supplier<Map<String, ?>> draft;
+    private final DeleteSample deleteSample;
     private final Semaphore upload = new Semaphore(1);
     private final ServerSocket server;
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 15, TimeUnit.SECONDS,
@@ -62,11 +68,15 @@ final class NoutCapture implements AutoCloseable {
 
     static File recordingFolder(File files) { return new File(files, "recordings"); }
 
+    interface DeleteSample { boolean run(String id) throws IOException; }
+
     NoutCapture(AssetManager assets, File recordings, File cache,
-                NoutStore store) throws IOException {
+                NoutStore store, Supplier<Map<String, ?>> draft, DeleteSample deleteSample) throws IOException {
         this.recordings = recordings;
         this.cache = cache;
         this.store = store;
+        this.draft = draft;
+        this.deleteSample = deleteSample;
         page = asset(assets, "capture/index.html");
         style = asset(assets, "capture/style.css");
         app = asset(assets, "capture/capture.js");
@@ -126,19 +136,26 @@ final class NoutCapture implements AutoCloseable {
                 if (path.equals("/")) respond(out, "200 OK", page, "text/html; charset=utf-8");
                 else if (path.equals("/style.css")) respond(out, "200 OK", style, "text/css; charset=utf-8");
                 else if (path.equals("/capture.js")) respond(out, "200 OK", app, "text/javascript; charset=utf-8");
-                else if (path.equals("/session") || path.equals("/recordings") ||
-                        path.startsWith("/recordings/")) {
+                else if (path.equals("/session") || path.equals(RECORDINGS) || path.equals(SAMPLES) ||
+                        path.startsWith(RECORDINGS + "/")) {
                     if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");
                     else if (path.equals("/session")) respond(out, "200 OK", "", "text/plain");
-                    else if (path.equals("/recordings")) listTakes(out);
-                    else sendTake(out, path.substring("/recordings/".length()));
+                    else if (path.equals(RECORDINGS)) listTakes(out);
+                    else if (path.equals(SAMPLES)) listSamples(out);
+                    else sendTake(out, path.substring(RECORDINGS.length() + 1));
                 } else respond(out, "404 Not Found", "", "text/plain");
             } else if (request[0].equals("POST") && path.equals("/pair") && origin != null) {
                 if (pair(headers.get("x-nout-code"))) respond(out, "200 OK", token, "text/plain");
                 else respond(out, "403 Forbidden", "Check the pairing code shown in NOUT.", "text/plain");
-            } else if (request[0].equals("POST") && path.equals("/library/samples") && origin != null) {
+            } else if (request[0].equals("POST") && path.equals(SAMPLES) && origin != null) {
                 if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");
                 else receiveSample(client, in, out, headers);
+            } else if (request[0].equals("DELETE") && (path.startsWith(RECORDINGS + "/") ||
+                    path.startsWith(SAMPLES + "/"))) {
+                if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");
+                else if (origin == null) respond(out, "403 Forbidden", "Use the paired NOUT page.", "text/plain");
+                else if (path.startsWith(RECORDINGS + "/")) deleteTake(out, path.substring(RECORDINGS.length() + 1));
+                else removeSample(out, path.substring(SAMPLES.length() + 1));
             } else respond(out, "404 Not Found", "", "text/plain");
         } catch (IOException ignored) {
             // Browser navigation, stopping capture, or losing the USB link closes the request.
@@ -165,12 +182,73 @@ final class NoutCapture implements AutoCloseable {
             respond(out, "404 Not Found", "", "text/plain");
             return;
         }
-        try (InputStream source = new FileInputStream(file)) {
-            headers(out, "200 OK", name.endsWith(".mp4") ? "video/mp4" : "audio/wav", file.length());
+        try (FileInputStream source = new FileInputStream(file)) {
+            headers(out, "200 OK", name.endsWith(".mp4") ? "video/mp4" : "audio/wav", source.getChannel().size());
             byte[] buffer = new byte[65_536];
             for (int count; (count = source.read(buffer)) != -1;) out.write(buffer, 0, count);
             out.flush();
+        } catch (FileNotFoundException gone) {
+            respond(out, "404 Not Found", "Recording not found.", "text/plain");
         }
+    }
+
+    private void deleteTake(DataOutputStream out, String name) throws IOException {
+        if (!TAKE_NAME.matcher(name).matches()) {
+            respond(out, "404 Not Found", "Recording not found.", "text/plain");
+            return;
+        }
+        File file = new File(recordings, name);
+        boolean deleted;
+        try {
+            deleted = file.isFile() && Files.deleteIfExists(file.toPath());
+        } catch (IOException failure) {
+            respond(out, "500 Internal Server Error", "NOUT could not delete this recording.", "text/plain");
+            return;
+        }
+        if (deleted) respond(out, "200 OK", "", "text/plain");
+        else respond(out, "404 Not Found", "Recording not found.", "text/plain");
+    }
+
+    private void listSamples(DataOutputStream out) throws IOException {
+        JSONArray result = new JSONArray();
+        try {
+            Map<String, ?> values = draft.get();
+            for (NoutStore.Entry entry : store.library()) {
+                JSONArray rings = new JSONArray();
+                for (int slot = 0; slot < NoutEngine.COUNT; slot++) {
+                    if (entry.id.equals(values.get(NoutStore.ringKey(slot)))) rings.put(NoutActivity.slotName(slot));
+                }
+                result.put(new JSONObject().put("id", entry.id).put("name", entry.name)
+                        .put("seconds", entry.frames / (double) entry.rate)
+                        .put("channels", entry.channels).put("rings", rings));
+            }
+        } catch (IOException | JSONException failure) {
+            respond(out, "500 Internal Server Error", "NOUT could not read the sample library.", "text/plain");
+            return;
+        }
+        respond(out, "200 OK", result.toString(), "application/json; charset=utf-8");
+    }
+
+    private void removeSample(DataOutputStream out, String id) throws IOException {
+        if (!NoutStore.validId(id)) {
+            respond(out, "404 Not Found", "Sample not found.", "text/plain");
+            return;
+        }
+        boolean deleted;
+        try {
+            deleted = deleteSample.run(id);
+        } catch (NoutStore.SampleInUse assigned) {
+            respond(out, "409 Conflict", assigned.getMessage(), "text/plain");
+            return;
+        } catch (FileNotFoundException gone) {
+            respond(out, "404 Not Found", "Sample not found.", "text/plain");
+            return;
+        } catch (IOException failure) {
+            respond(out, "500 Internal Server Error", "NOUT could not delete this sample.", "text/plain");
+            return;
+        }
+        if (deleted) respond(out, "200 OK", "", "text/plain");
+        else respond(out, "409 Conflict", "NOUT is busy. Try again when the tablet finishes.", "text/plain");
     }
 
     private void receiveSample(Socket client, InputStream in, DataOutputStream out,
@@ -216,7 +294,7 @@ final class NoutCapture implements AutoCloseable {
             }
             NoutWave.Sample sample;
             try (InputStream file = new FileInputStream(temp)) {
-                sample = NoutWave.read(file);
+                sample = NoutWave.readImport(file);
             } catch (IOException invalid) {
                 String message = invalid.getMessage();
                 respond(out, "422 Unprocessable Content", message == null ? "Invalid WAV file." : message, "text/plain");

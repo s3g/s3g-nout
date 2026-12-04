@@ -1,0 +1,13 @@
+NOUT vendored dependency
+
+Project: Oboe
+Release: 1.11.0
+Git tag commit: b115f47593969fd67a21e9f63640ffef749b5067
+Source archive SHA-256: 0ccf2110640a2b4489f1c93a404f2978656b434d8c5dc9cb6258f9cc95c79b15
+Upstream: https://github.com/google/oboe
+License: Apache-2.0 (see LICENSE)
+
+NOUT builds the upstream core sources from CMakeLists.txt. Sample applications,
+tests, generated documentation, and CI metadata are omitted from the vendored
+copy because they are not part of the APK.
+

@@ -10,13 +10,14 @@ import java.util.Random;
 
 final class NoutWave {
     static final int MAX_SECONDS = 60;
-    static final int MAX_FRAMES = 48_000 * MAX_SECONDS;
+    static final int LIBRARY_RATE = 48_000;
+    static final int MAX_FRAMES = LIBRARY_RATE * MAX_SECONDS;
 
     static final class Sample {
         final short[] pcm;
         final int rate, channels, frames;
         final float peak, rms;
-        final float[] peaks = new float[192];
+        volatile float[] peaks;
         volatile NoutWavesets.Map[] wavesets;
         volatile NoutFormant.Bank formants;
 
@@ -28,18 +29,33 @@ final class NoutWave {
             int maximum = 0;
             long energy = 0;
             for (int frame = 0; frame < frames; frame++) {
-                int bin = (int) ((long) frame * peaks.length / frames);
                 for (int channel = 0; channel < channels; channel++) {
                     int value = pcm[frame * channels + channel];
                     int magnitude = Math.abs(value);
-                    peaks[bin] = Math.max(peaks[bin], magnitude);
                     maximum = Math.max(maximum, magnitude);
                     energy += (long) value * value;
                 }
             }
-            for (int bin = 0; bin < peaks.length; bin++) peaks[bin] /= Math.max(1, maximum);
             peak = maximum / 32768f;
             rms = (float) (Math.sqrt(energy / (double) pcm.length) / 32768);
+            peaks = analyzePeaks(192, maximum);
+        }
+
+        void setPeakCount(int count) {
+            count = Math.max(32, count);
+            if (peaks.length != count) peaks = analyzePeaks(count, Math.max(1, Math.round(peak * 32768)));
+        }
+
+        private float[] analyzePeaks(int count, int maximum) {
+            float[] result = new float[count];
+            for (int frame = 0; frame < frames; frame++) {
+                int bin = (int) ((long) frame * count / frames);
+                for (int channel = 0; channel < channels; channel++) {
+                    result[bin] = Math.max(result[bin], Math.abs(pcm[frame * channels + channel]));
+                }
+            }
+            for (int bin = 0; bin < result.length; bin++) result[bin] /= Math.max(1, maximum);
+            return result;
         }
 
         void prepareWavesets() {
@@ -88,6 +104,14 @@ final class NoutWave {
     }
 
     static Sample read(InputStream stream) throws IOException {
+        return read(stream, false);
+    }
+
+    static Sample readImport(InputStream stream) throws IOException {
+        return read(stream, true);
+    }
+
+    private static Sample read(InputStream stream, boolean convert) throws IOException {
         DataInputStream in = new DataInputStream(new BufferedInputStream(stream, 32 * 1024));
         if (in.readInt() != 0x52494646) throw new IOException("Choose a RIFF WAV file");
         long remaining = uint32(in);
@@ -127,24 +151,38 @@ final class NoutWave {
                 if (frames > Math.min(MAX_FRAMES, rate * MAX_SECONDS)) {
                     throw new IOException("WAV exceeds the sample limit (60 seconds at 48 kHz)");
                 }
-                short[] pcm = new short[(int) frames * channels];
-                for (int i = 0; i < pcm.length; i++) {
-                    if (bits == 16) pcm[i] = (short) uint16(in);
-                    else if (bits == 24) {
-                        in.readUnsignedByte();
-                        pcm[i] = (short) uint16(in);
-                    } else if (format == 1) pcm[i] = (short) (uint32(in) >>> 16);
-                    else {
-                        float value = Float.intBitsToFloat((int) uint32(in));
-                        pcm[i] = Float.isNaN(value) ? 0 : (short) Math.round(
-                                Math.max(-1, Math.min(1, value)) * 32767);
+                int samples = (int) frames * channels;
+                if (convert && rate != LIBRARY_RATE) {
+                    NoutResampler resampler = new NoutResampler(rate, (int) frames, channels);
+                    for (int i = 0; i < samples; i++) {
+                        resampler.input[resampler.inputOffset + i] = readValue(in, format, bits);
                     }
+                    return resampler.convert();
                 }
+                short[] pcm = new short[samples];
+                for (int i = 0; i < samples; i++) pcm[i] = quantize(readValue(in, format, bits));
                 return new Sample(pcm, rate, channels);
             } else skip(in, padded);
             remaining -= padded;
         }
         throw new IOException("No WAV audio found");
+    }
+
+    // Decode into PCM16 amplitude units, retaining fractional precision until the final quantization.
+    private static float readValue(DataInputStream in, int format, int bits) throws IOException {
+        if (bits == 16) return (short) uint16(in);
+        if (bits == 24) {
+            int lo = in.readUnsignedByte();
+            return (short) uint16(in) + lo * (1f / 256);
+        }
+        int value = (int) uint32(in);
+        if (format == 1) return value * (1f / 65536);
+        float sample = Float.intBitsToFloat(value);
+        return Float.isNaN(sample) ? 0 : Math.max(-1f, Math.min(1f, sample)) * 32768f;
+    }
+
+    static short quantize(float value) {
+        return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(value)));
     }
 
     static void write(Sample sample, OutputStream out) throws IOException {

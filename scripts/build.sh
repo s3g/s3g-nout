@@ -3,9 +3,10 @@ set -euo pipefail
 
 APP_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 BUILD_DIR="$APP_DIR/build"
-APK_NAME=s3g-nout.apk
-VERSION_CODE=17
-VERSION_NAME=0.17
+APK_NAME="${NOUT_APK_NAME:-s3g-nout.apk}"
+MANIFEST="${NOUT_MANIFEST:-$APP_DIR/AndroidManifest.xml}"
+VERSION_CODE="${NOUT_VERSION_CODE:-31}"
+VERSION_NAME="${NOUT_VERSION_NAME:-0.31}"
 MIN_SDK=26
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -50,11 +51,26 @@ javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" \
 jar cf "$STAGING/classes.jar" -C "$STAGING/classes" .
 "$BUILD_TOOLS/d8" --min-api "$MIN_SDK" --lib "$ANDROID_JAR" \
     --output "$STAGING/dex" "$STAGING/classes.jar"
-"$BUILD_TOOLS/aapt2" link --manifest "$APP_DIR/AndroidManifest.xml" \
+"$BUILD_TOOLS/aapt2" link --manifest "$MANIFEST" \
     -A "$STAGING/assets" -I "$ANDROID_JAR" --min-sdk-version "$MIN_SDK" \
     --target-sdk-version 34 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
     -o "$STAGING/with-dex.apk"
 zip -q -j "$STAGING/with-dex.apk" "$STAGING/dex/classes.dex"
+if [[ "${NOUT_NATIVE_AUDIO:-0}" == 1 ]]; then
+    bash "$APP_DIR/scripts/build-native.sh"
+    mkdir -p "$STAGING/lib/arm64-v8a"
+    cp "$BUILD_DIR/native/arm64-v8a/libnout_native.so" "$STAGING/lib/arm64-v8a/"
+    NATIVE_STRIP=""
+    for candidate in "$SDK_ROOT/ndk/${NOUT_NDK_VERSION:-30.0.16248370}"/toolchains/llvm/prebuilt/*/bin/llvm-strip; do
+        if [[ -x "$candidate" ]]; then NATIVE_STRIP="$candidate"; break; fi
+    done
+    if [[ -z "$NATIVE_STRIP" ]]; then
+        printf 'NDK llvm-strip was not found.\n' >&2
+        exit 1
+    fi
+    "$NATIVE_STRIP" --strip-unneeded "$STAGING/lib/arm64-v8a/libnout_native.so"
+    (cd "$STAGING" && zip -q "with-dex.apk" lib/arm64-v8a/*.so)
+fi
 "$BUILD_TOOLS/zipalign" -f -p 4 "$STAGING/with-dex.apk" "$STAGING/aligned.apk"
 
 KEYSTORE="${NOUT_KEYSTORE:-$APP_DIR/.debug/debug.keystore}"

@@ -2,22 +2,33 @@ package com.s3g.nout;
 
 /** Bounded, allocation-free event readers for grains and scrub audition. */
 final class NoutPlayback {
-    enum Mode { LOOP, GRAINS, WAVESETS, FORMANT }
+    static final int GRAIN_VOICE_FIELDS = 14;
+    enum Mode { LOOP, GRAINS, WAVESETS, FORMANT, PULSAR }
+    static final int PITCH_LOCK = 1, FIT_RINGS = 2;
+    static final int LEGACY_MAX_GRAIN_DENSITY = 120, LEGACY_GRAIN_VOICES = 16;
 
     static final class Settings {
         Mode mode = Mode.LOOP;
+        boolean pitchLock, fitRings;
         int size = 70, density = 20, spray = 5;
-        int pitch, spread, scatter, reverse;
+        int pitch, spread, scatter, reverse, grainWindow;
         boolean freeze;
         int waveGroup = 3, waveRepeats = 2, waveStride = 1;
         int waveAdvance, waveOrder, waveProcess, waveDepth, waveDetail;
         int formantPitch, formantShift, formantTune, formantRough, formantSub;
         int formantNote = 60, formantSmooth = 30;
         boolean formantFreeze;
+        final NoutPulsar.Controls pulsar;
 
-        Settings() { }
+        Settings() { pulsar = new NoutPulsar.Controls(); }
+
+        int loopOptions() {
+            return mode == Mode.LOOP ? (pitchLock ? PITCH_LOCK : 0) | (fitRings ? FIT_RINGS : 0) : 0;
+        }
         Settings(Settings from) {
             mode = from.mode;
+            pitchLock = from.pitchLock;
+            fitRings = from.fitRings;
             size = from.size;
             density = from.density;
             spray = from.spray;
@@ -25,6 +36,7 @@ final class NoutPlayback {
             spread = from.spread;
             scatter = from.scatter;
             reverse = from.reverse;
+            grainWindow = from.grainWindow;
             freeze = from.freeze;
             waveGroup = from.waveGroup;
             waveRepeats = from.waveRepeats;
@@ -42,23 +54,31 @@ final class NoutPlayback {
             formantNote = from.formantNote;
             formantSmooth = from.formantSmooth;
             formantFreeze = from.formantFreeze;
+            pulsar = new NoutPulsar.Controls(from.pulsar);
         }
     }
 
     private static final int WINDOW_SIZE = 512;
-    private static final float[] WINDOW = new float[WINDOW_SIZE];
+    private static final float[][] WINDOW = new float[NoutPulsar.WINDOWS.length][WINDOW_SIZE];
     static {
         for (int i = 0; i < WINDOW_SIZE; i++) {
-            WINDOW[i] = (float) (.5 - .5 * Math.cos(2 * Math.PI * i / WINDOW_SIZE));
+            WINDOW[0][i] = (float) (.5 - .5 * Math.cos(2 * Math.PI * i / WINDOW_SIZE));
+            for (int shape = 1; shape < WINDOW.length; shape++) {
+                WINDOW[shape][i] = NoutPulsar.envelope(i / (float) WINDOW_SIZE, shape, .5f);
+            }
         }
     }
 
+    static float windowAt(float phase, int shape) {
+        return phase >= 1 ? 0 : WINDOW[shape][(int) (phase * WINDOW_SIZE)];
+    }
+
     static final class Voice {
-        int inner, outer, age, length;
+        int inner, outer, age, length, window;
         float innerGain, outerGain, windowScale, left, right;
         double a, b, advanceA, advanceB;
 
-        float envelope() { return WINDOW[(int) (age * windowScale)]; }
+        float envelope() { return WINDOW[window][(int) (age * windowScale)]; }
 
         boolean active() { return age < length; }
     }
@@ -81,6 +101,36 @@ final class NoutPlayback {
 
     void cue() {
         remaining = timingOffset = 0;
+    }
+
+    int randomState() { return rng; }
+
+    void restoreGrains(double[] state, int offset) {
+        rng = (int) (long) state[offset++];
+        remaining = (int) state[offset++];
+        timingOffset = (int) state[offset++];
+        for (Voice voice : voices) {
+            int field = offset;
+            offset += GRAIN_VOICE_FIELDS;
+            voice.length = (int) state[field++];
+            if (voice.length == 0) {
+                voice.age = 0;
+                continue;
+            }
+            voice.age = (int) state[field++];
+            voice.inner = (int) state[field++];
+            voice.outer = (int) state[field++];
+            voice.innerGain = (float) state[field++];
+            voice.outerGain = (float) state[field++];
+            voice.windowScale = (float) state[field++];
+            voice.left = (float) state[field++];
+            voice.right = (float) state[field++];
+            voice.a = state[field++];
+            voice.b = state[field++];
+            voice.advanceA = state[field++];
+            voice.advanceB = state[field++];
+            voice.window = (int) state[field];
+        }
     }
 
     float random() {
@@ -112,6 +162,7 @@ final class NoutPlayback {
         oldest.innerGain = aGain;
         oldest.outerGain = bGain;
         oldest.windowScale = (WINDOW_SIZE - 1f) / length;
+        oldest.window = 0;
         oldest.left = oldest.right = 1f;
         return oldest;
     }

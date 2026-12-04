@@ -8,6 +8,7 @@ final class NoutHeadVisual {
     final AtomicLongArray grains;
     volatile long waves;
     volatile int formant;
+    volatile long pulsar;
 
     NoutHeadVisual(int grainCount) { grains = new AtomicLongArray(grainCount); }
 
@@ -47,6 +48,19 @@ final class NoutHeadVisual {
     static int waveRepeats(long value) { return (int) ((value >>> 47) & 31); }
     static int waveDetail(long value) { return (int) ((value >>> 52) & 7); }
     static int waveRing(long value) { return (int) ((value >>> 55) & 3); }
+
+    static long pulsar(int ring, float from, float to, float duration, int active, boolean limited) {
+        return Math.round(from * 65535) | ((long) Math.round(to * 65535) << 16)
+                | ((long) Math.round(duration * 10) << 32) | ((long) active << 46)
+                | ((long) ring << 49) | (limited ? 1L << 51 : 0L);
+    }
+
+    static float pulsarStart(long value) { return (value & 65535L) / 65535f; }
+    static float pulsarEnd(long value) { return ((value >>> 16) & 65535L) / 65535f; }
+    static float pulsarDuration(long value) { return ((value >>> 32) & 16383L) / 10f; }
+    static int pulsarActive(long value) { return (int) ((value >>> 46) & 7); }
+    static int pulsarRing(long value) { return (int) ((value >>> 49) & 3); }
+    static boolean pulsarLimited(long value) { return (value & (1L << 51)) != 0; }
 
     static int formant(float detected, float pulse, float voiced) {
         return Math.min(2047, Math.round(detected)) | (Math.min(8191, Math.round(pulse)) << 11)

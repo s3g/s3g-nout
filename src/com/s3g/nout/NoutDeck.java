@@ -20,7 +20,7 @@ final class NoutDeck extends View {
     private final RectF arc = new RectF();
     private final Path[] waves = new Path[NoutEngine.COUNT];
     private final SparseArray<Drag> touches = new SparseArray<>();
-    private float half, width;
+    private float half, width, offsetX, offsetY;
     private final float unit;
 
     private static final class Drag {
@@ -46,13 +46,15 @@ final class NoutDeck extends View {
         super(panel);
         this.panel = panel;
         unit = getResources().getDisplayMetrics().density;
-        setBackgroundColor(0xff151e22);
+        setBackgroundColor(NoutActivity.PANEL);
         setContentDescription("NOUT ring deck");
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
         width = Math.min(w, h);
         half = width / 2;
+        offsetX = (w - width) * .5f;
+        offsetY = (h - width) * .5f;
         rebuild();
     }
 
@@ -83,6 +85,8 @@ final class NoutDeck extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
+        int save = canvas.save();
+        canvas.translate(offsetX, offsetY);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1, unit));
         paint.setColor(0xff344b4f);
@@ -101,9 +105,12 @@ final class NoutDeck extends View {
         }
         for (int head = 0; head < NoutEngine.COUNT; head++) if (head != panel.selectedHead) drawHead(canvas, head);
         drawHead(canvas, panel.selectedHead);
-        if (panel.audio.playing) {
+        canvas.restoreToCount(save);
+        // A paused scrub is still an active audio gesture. Keep the cursor tied to
+        // display vsync instead of falling back to the activity's 125 ms status tick.
+        if (panel.audio.playing || panel.audio.auditioning()) {
             if (NoutTake.videoActive()) postInvalidateOnAnimation();
-            else postInvalidateDelayed(32);
+            else postInvalidateDelayed(panel.visualFrameMs());
         }
     }
 
@@ -187,6 +194,23 @@ final class NoutDeck extends View {
                 drawArc(canvas, ring - 5 * unit, (angle - .067f) * 360, 18);
                 for (int j = 0; j < 4; j++) tick(canvas, ring - 5 * unit, angle - .067f + .016f * j, 3 * unit);
                 if (selected && audible && panel.audio.playing) drawWavesets(canvas, head.visual.waves);
+                break;
+            case PULSAR:
+                for (int j = 0; j < 3; j++) {
+                    drawArc(canvas, ring, (angle - .065f - .019f * j) * 360, 4);
+                }
+                if (selected && audible && (panel.audio.playing || panel.audio.auditioning())) {
+                    long pulse = head.visual.pulsar;
+                    if (NoutHeadVisual.pulsarActive(pulse) > 0) {
+                        int source = NoutHeadVisual.pulsarRing(pulse);
+                        float from = NoutHeadVisual.pulsarStart(pulse);
+                        float span = NoutHeadVisual.pulsarEnd(pulse) - from;
+                        paint.setColor(COLORS[source]);
+                        paint.setStrokeWidth(2.5f * unit);
+                        drawArc(canvas, radius(source) + 5 * unit, from * 360, Math.max(2, span * 360));
+                        tick(canvas, radius(source) + 5 * unit, from, 4 * unit);
+                    }
+                }
                 break;
             case FORMANT:
                 int data = head.visual.formant;
@@ -272,7 +296,8 @@ final class NoutDeck extends View {
         long time = event.getEventTime();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             if (panel.micBusy()) return true;
-            float x = event.getX(pointer), y = event.getY(pointer);
+            if (action == MotionEvent.ACTION_DOWN) panel.controllerRingsTouched();
+            float x = event.getX(pointer) - offsetX, y = event.getY(pointer) - offsetY;
             int hit = hitHead(x, y);
             int head = hit >= 0 ? hit : freeHead();
             if (head < 0) return true;
@@ -292,13 +317,13 @@ final class NoutDeck extends View {
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < event.getPointerCount(); i++) {
                 Drag drag = touches.get(event.getPointerId(i));
-                if (drag != null) move(drag, event.getX(i), event.getY(i), time);
+                if (drag != null) move(drag, event.getX(i) - offsetX, event.getY(i) - offsetY, time);
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             int id = event.getPointerId(pointer);
             Drag drag = touches.get(id);
             if (drag != null) {
-                move(drag, event.getX(pointer), event.getY(pointer), time);
+                move(drag, event.getX(pointer) - offsetX, event.getY(pointer) - offsetY, time);
                 panel.release(drag.head, false, time);
                 touches.remove(id);
             }
@@ -313,6 +338,15 @@ final class NoutDeck extends View {
         long time = SystemClock.uptimeMillis();
         for (int i = 0; i < touches.size(); i++) panel.release(touches.valueAt(i).head, true, time);
         touches.clear();
+    }
+
+    void releaseHead(int head, long time) {
+        for (int i = 0; i < touches.size(); i++) {
+            if (touches.valueAt(i).head != head) continue;
+            touches.removeAt(i);
+            panel.release(head, false, time);
+            return;
+        }
     }
 
     private int hitHead(float x, float y) {
@@ -330,7 +364,10 @@ final class NoutDeck extends View {
     }
 
     private static float headAngle(NoutEngine.Head head) {
-        float radius = head.radius;
+        return headAngle(head, head.radius);
+    }
+
+    static float headAngle(NoutEngine.Head head, float radius) {
         int inner = (int) radius;
         return blendAngles(head.phaseOf(inner), head.phaseOf(Math.min(3, inner + 1)), radius - inner);
     }

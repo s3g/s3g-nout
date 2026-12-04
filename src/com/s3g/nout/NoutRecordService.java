@@ -15,6 +15,7 @@ import android.os.ResultReceiver;
 
 public final class NoutRecordService extends Service {
     static final int STARTED = 1, FINISHED = 2;
+    static final String LOWER_SCREEN = "noutLowerScreen";
     private static final String CHANNEL = "nout_recording";
     private static final int NOTIFICATION = 101;
     private NoutTake ownedTake;
@@ -32,7 +33,12 @@ public final class NoutRecordService extends Service {
             Intent grant = intent.getParcelableExtra("grant");
             projection = manager.getMediaProjection(android.app.Activity.RESULT_OK, grant);
             if (projection == null) throw new IllegalStateException("Android did not grant screen capture.");
-            NoutTake.start(NoutCapture.recordingFolder(getFilesDir()), projection, new Handler(),
+            IBinder lower = intent.getExtras().getBinder(LOWER_SCREEN);
+            if (intent.hasExtra(LOWER_SCREEN) && !(lower instanceof NoutDualScreenVideo.Source)) {
+                throw new IllegalStateException("The lower NOUT screen is unavailable.");
+            }
+            NoutTake.start(NoutCapture.recordingFolder(getFilesDir()), projection,
+                    (NoutDualScreenVideo.Source) lower, new Handler(),
                     intent.getIntExtra("width", 1600), intent.getIntExtra("height", 1000),
                     getResources().getDisplayMetrics().densityDpi, new NoutTake.Listener() {
                         @Override public void started() { if (reply != null) reply.send(STARTED, null); }

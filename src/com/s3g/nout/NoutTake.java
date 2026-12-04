@@ -45,6 +45,7 @@ final class NoutTake {
 
     private final File folder;
     private final MediaProjection projection;
+    private final NoutDualScreenVideo.Source bothScreens;
     private final Handler ui;
     private final Listener listener;
     private final int width, height, density;
@@ -56,23 +57,25 @@ final class NoutTake {
     private long resampleRemainder;
     private boolean announced;
 
-    static synchronized void start(File folder, MediaProjection projection, Handler ui, int width,
-                                   int height, int density, Listener listener) {
+    static synchronized void start(File folder, MediaProjection projection, NoutDualScreenVideo.Source bothScreens,
+                                   Handler ui, int width, int height, int density, Listener listener) {
         if (active != null) throw new IllegalStateException("A take is already open.");
-        NoutTake take = new NoutTake(folder, projection, ui, width, height, density, listener);
+        NoutTake take = new NoutTake(folder, projection, bothScreens, ui, width, height, density, listener);
         active = take;
         new Thread(take::run, "NOUT on-tablet recording").start();
     }
 
-    private NoutTake(File folder, MediaProjection projection, Handler ui, int width, int height,
+    private NoutTake(File folder, MediaProjection projection, NoutDualScreenVideo.Source bothScreens,
+                     Handler ui, int width, int height,
                      int density, Listener listener) {
         this.folder = folder;
         this.projection = projection;
+        this.bothScreens = bothScreens;
         this.ui = ui;
         this.listener = listener;
         float scale = Math.min(1f, Math.min(1600f / Math.max(1, width), 1000f / Math.max(1, height)));
-        this.width = Math.max(2, (int) (width * scale) & ~1);
-        this.height = Math.max(2, (int) (height * scale) & ~1);
+        this.width = bothScreens == null ? Math.max(2, (int) (width * scale) & ~1) : bothScreens.width;
+        this.height = bothScreens == null ? Math.max(2, (int) (height * scale) & ~1) : bothScreens.height;
         this.density = density;
         for (int i = 0; i < pcm.length; i++) pcm[i] = new PcmBlock();
     }
@@ -225,7 +228,6 @@ final class NoutTake {
             @Override public void onStop() { stop(); }
         };
         projection.registerCallback(callback, ui);
-        VirtualDisplay display = null;
         Surface surface = null;
         try (EncodeTrack video = new EncodeTrack(videoFormat(), true);
              EncodeTrack audio = new EncodeTrack(audioFormat(), false);
@@ -233,12 +235,35 @@ final class NoutTake {
             surface = video.codec.createInputSurface();
             video.codec.start();
             audio.codec.start();
-            begin = timeUs();
-            display = projection.createVirtualDisplay("NOUT recording", width, height, density,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, ui);
-            if (display == null) throw new IOException("Android did not start screen capture.");
+            try (NoutDualScreenVideo composite = bothScreens == null ? null : new NoutDualScreenVideo(bothScreens, surface)) {
+                begin = timeUs();
+                encodeVideo(video, audio, mux, composite, surface);
+            }
+            if (!mux.started || video.count < 2 || audio.count == 0)
+                throw new IOException("The take was too short to save.");
+            mux.finish();
+        } finally {
+            if (surface != null) surface.release();
+            projection.unregisterCallback(callback);
+        }
+    }
+
+    private void encodeVideo(EncodeTrack video, EncodeTrack audio, TakeMuxer mux,
+                             NoutDualScreenVideo composite, Surface surface) throws IOException {
+        VirtualDisplay display = projection.createVirtualDisplay("NOUT recording",
+                composite == null ? width : bothScreens.width,
+                composite == null ? height : bothScreens.upperHeight, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                composite == null ? surface : composite.upperSurface(), null, ui);
+        if (display == null) throw new IOException("Android did not start screen capture.");
+        try {
             long stopDeadline = 0;
             while (!video.ended || !audio.ended) {
+                long now = timeUs();
+                if (finish == 0 && composite != null) {
+                    if (composite.lowerScreenLost(now)) stop();
+                    else composite.drawIfDue(now);
+                }
                 if (finish != 0 && stopDeadline == 0) {
                     display.release();
                     display = null;
@@ -251,17 +276,13 @@ final class NoutTake {
                 if (video.count > 0) announce();
                 if (stopDeadline > 0 && SystemClock.elapsedRealtime() > stopDeadline)
                     throw new IOException("The recorder did not finish encoding the take.");
-                if (!announced && timeUs() - begin > 5_000_000)
-                    throw new IOException("Android did not provide screen frames.");
+                if (!announced && now - begin > 5_000_000)
+                    throw new IOException(composite == null ? "Android did not provide screen frames."
+                            : "Both NOUT displays did not provide video frames.");
                 LockSupport.parkNanos(2_000_000);
             }
-            if (!mux.started || video.count < 2 || audio.count == 0)
-                throw new IOException("The take was too short to save.");
-            mux.finish();
         } finally {
             if (display != null) display.release();
-            if (surface != null) surface.release();
-            projection.unregisterCallback(callback);
         }
     }
 

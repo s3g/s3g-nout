@@ -8,7 +8,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Point;
 import android.graphics.Typeface;
+import android.hardware.display.DisplayManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -19,12 +21,17 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.ResultReceiver;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.Display;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -47,6 +54,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,15 +63,19 @@ import java.util.function.Consumer;
 
 public final class NoutActivity extends Activity {
     static final int BOTH = 0, RADIUS = 1, ANGLE = 2;
+    static final int SIDEBAR_INSET_DP = 10;
     private static final int SCREEN_PERMISSION = 4;
     private static final int OPEN_WAV = 1, MIC_PERMISSION = 2, IMPORT_LIBRARY = 3;
     private static final float[] DEFAULT_RATES = {1f, .5f, -.5f, .75f};
     private static final int BACK = 0xff101719, BUTTON = 0xff233238;
+    private static final int SECTION_RULE = 0xff3b5056;
     static final int PANEL = 0xff151e22;
     static final int INK = 0xffedf5f3, MUTED = 0xffa4b4b5, ACTIVE = 0xffb1f4da;
     static final int RECORD = 0xfff2af98;
     private static final String[] DEMO_NAMES = {"Pulse", "Bell", "Dust", "Tone"};
     private static final String[] DRAG_NAMES = {"Drag both", "Radius only", "Angle only"};
+
+    private enum MotionInput { NONE, UNCLAIMED, TOUCH, JOYSTICK }
 
     private final NoutWave.Sample[] demos = NoutWave.demos();
     final NoutWave.Sample[] sources = demos.clone();
@@ -87,14 +100,16 @@ public final class NoutActivity extends Activity {
     private AlertDialog captureDialog;
     private int captureRequest;
     private boolean captureStarting;
-    private boolean requestingScreen, tabletTake, taking, savingTake;
+    private boolean requestingScreen, tabletTake, taking, savingTake, bothScreensTake;
     private Intent screenGrant;
     NoutAudio audio;
     int selectedHead, selectedSource, dragMode;
     private int pendingSlot, pendingImportRequest;
     private Intent pendingImport;
-    private boolean loading, armed, groupMotion, started;
+    private boolean loading, armed, groupMotion, started, warmthSuspendedByFocus, releaseFocusAfterPause;
     private NoutMotionTake take;
+    private MotionInput motionInput = MotionInput.NONE;
+    private long motionStartedAt;
     private AtomicBoolean micStop;
     private NoutDeck deck;
     private NoutPanels panels;
@@ -106,30 +121,61 @@ public final class NoutActivity extends Activity {
     private String previewId;
     private AudioManager audioManager;
     private AudioFocusRequest focus;
-    private Button play, libraryButton, projectsButton, load, mic, match, record, motion, clear, mode, motionMode;
+    private Button play, libraryButton, projectsButton, load, mic, match, record, motion, clear, motionMode;
+    private Button outputBackend;
+    private NoutDropdown mode;
     private TextView status, projectTitle, readout, rateValue, sourceLabel, sourceLevel, outputLevel;
     private SeekBar rate;
     private String message = "";
+    private NoutPerformance performance;
+    private PowerManager powerManager;
+    private int thermalStatus;
+    private long nextThermalCheck;
+    private DisplayManager thorDisplays;
+    private NoutThorPresentation thorPresentation;
+    private NoutThorController thorController;
+    private AlertDialog thorControllerEditor;
+    private View thorControls;
+    private final DisplayManager.DisplayListener thorDisplayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) { showThorPresentation(); }
+        @Override public void onDisplayChanged(int displayId) {
+            if (thorPresentation == null) showThorPresentation();
+        }
+        @Override public void onDisplayRemoved(int displayId) {
+            if (thorPresentation != null && thorPresentation.getDisplay().getDisplayId() == displayId) {
+                stopThorPresentation();
+            }
+        }
+    };
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         prefs = getSharedPreferences("nout", MODE_PRIVATE);
+        performance = NoutPerformance.forThor(thorBuild());
+        for (NoutWave.Sample sample : sources) sample.setPeakCount(performance.waveformPoints);
         store = new NoutStore(getFilesDir());
         browser = new NoutBrowser(this);
         audioManager = getSystemService(AudioManager.class);
+        powerManager = getSystemService(PowerManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
                 .setOnAudioFocusChangeListener(change -> {
                     if (change < 0) {
+                        warmthSuspendedByFocus = true;
+                        refreshOutputWarmth();
                         stopPreview();
                         if (audio.playing || audio.auditioning()) stopPlayback();
                     }
                 }, ui)
                 .build();
-        audio = new NoutAudio(sources);
-        audio.command(() -> audio.engine.setOutputDb(savedOutputDb()));
+        audio = new NoutAudio(sources, performance);
+        audio.setOutputDb(savedOutputDb());
+        if (thorBuild()) {
+            thorDisplays = getSystemService(DisplayManager.class);
+            thorController = new NoutThorController(this);
+        }
         if (saved != null) pendingSlot = saved.getInt("pendingSlot");
         loading = true;
         buildInterface();
@@ -145,12 +191,24 @@ public final class NoutActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        warmthSuspendedByFocus = false;
+        refreshOutputWarmth();
+        if (thorDisplays != null) {
+            thorDisplays.registerDisplayListener(thorDisplayListener, ui);
+            showThorPresentation();
+        }
         refreshStatus();
     }
 
     @Override protected void onStop() {
         started = false;
+        refreshOutputWarmth();
         ui.removeCallbacks(refresh);
+        if (thorDisplays != null) {
+            thorDisplays.unregisterDisplayListener(thorDisplayListener);
+            stopThorPresentation();
+        }
+        if (thorController != null) thorController.cancel();
         if (!requestingScreen) {
             stopTabletTake();
             dismissCaptureDialog();
@@ -171,6 +229,81 @@ public final class NoutActivity extends Activity {
         super.onDestroy();
     }
 
+    boolean thorBuild() { return "com.s3g.nout.thor".equals(getPackageName()); }
+    int maxGrainDensity() { return performance.maxGrainDensity; }
+    int visualFrameMs() { return performance.visualFrameMs; }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        return handleThorKey(event) || super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        return handleThorMotion(event) || super.dispatchGenericMotionEvent(event);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (thorPresentation == null && event.getActionMasked() == MotionEvent.ACTION_DOWN) clearControllerFocus();
+        return super.dispatchTouchEvent(event);
+    }
+
+    boolean handleThorKey(KeyEvent event) { return thorController != null && thorController.key(event); }
+    boolean handleThorTransport(KeyEvent event) {
+        return thorController != null && thorController.transportKey(event);
+    }
+    boolean handleThorMotion(MotionEvent event) { return thorController != null && thorController.motion(event); }
+    void cancelThorController() { if (thorController != null) thorController.cancel(); }
+    void clearControllerFocus() { if (thorController != null) thorController.clearFocus(); }
+
+    void routeThorEditorKeys(AlertDialog dialog) {
+        if (thorController == null) return;
+        dialog.setOnShowListener(shown -> thorControllerEditor = dialog);
+        dialog.setOnKeyListener((ignored, code, event) -> thorController.key(event,
+                (ViewGroup) dialog.getWindow().getDecorView()));
+    }
+
+    ViewGroup controllerEditor() {
+        if (thorControllerEditor == null) return null;
+        if (thorControllerEditor.isShowing()) return (ViewGroup) thorControllerEditor.getWindow().getDecorView();
+        thorControllerEditor = null;
+        return null;
+    }
+
+    ViewGroup controllerPanel() { return (ViewGroup) thorControls; }
+    View controllerTab() { return panels.controllerTab(); }
+    void controllerTogglePlay() { if (play.isEnabled()) play.performClick(); }
+    boolean controllerClicking() { return thorController != null && thorController.clicking(); }
+
+    AlertDialog.Builder alert() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        if (thorBuild()) builder.setOnKeyListener((dialog, code, event) -> handleThorTransport(event));
+        return builder;
+    }
+
+    private void showThorPresentation() {
+        if (thorDisplays == null || thorPresentation != null || deck == null || thorControls == null) return;
+        for (Display display : thorDisplays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+            if (display.getDisplayId() == Display.DEFAULT_DISPLAY || !display.isValid()) continue;
+            NoutThorPresentation presentation = new NoutThorPresentation(this, display, deck, thorControls);
+            presentation.setOnDismissListener(dialog -> {
+                if (thorPresentation == presentation) thorPresentation = null;
+            });
+            try {
+                presentation.show();
+                thorPresentation = presentation;
+            } catch (WindowManager.InvalidDisplayException unavailable) {
+                presentation.dismiss();
+            }
+            break;
+        }
+    }
+
+    private void stopThorPresentation() {
+        NoutThorPresentation presentation = thorPresentation;
+        thorPresentation = null;
+        if (presentation != null && bothScreensTake && tabletTake) stopTabletTake();
+        if (presentation != null) presentation.dismiss();
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -178,53 +311,92 @@ public final class NoutActivity extends Activity {
     }
 
     private void buildInterface() {
+        boolean thor = thorBuild();
+        if (thorPresentation != null) stopThorPresentation();
+        thorControls = null;
         LinearLayout root = column();
-        root.setBackgroundColor(BACK);
-        root.setPadding(dp(14), dp(8), dp(14), dp(4));
-        LinearLayout header = row();
-        TextView title = label("NOUT", 24, INK);
-        title.setLetterSpacing(.12f);
-        header.addView(title);
-        projectTitle = label("", 14, MUTED);
-        projectTitle.setPadding(dp(16), 0, dp(8), 0);
-        projectTitle.setSingleLine();
-        projectTitle.setEllipsize(TextUtils.TruncateAt.END);
-        header.addView(projectTitle, new LinearLayout.LayoutParams(0, -1, 1));
+        root.setBackgroundColor(thor ? PANEL : BACK);
+        if (!thor) root.setPadding(dp(6), dp(5), dp(6), dp(3));
+        deck = new NoutDeck(this);
+
+        LinearLayout sidebar = column();
+        if (thor) sidebar.setPadding(0, dp(5), 0, 0);
+        int inset = dp(SIDEBAR_INSET_DP);
+        LinearLayout transport = row();
+        transport.setPadding(inset, 0, inset, 0);
         libraryButton = button("Library", this::showLibrary);
         projectsButton = button("Projects", browser::projects);
         captureButton = button("Capture", this::showCapture);
         updateCaptureButton();
-        for (Button action : new Button[]{libraryButton, projectsButton, captureButton}) {
-            LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(dp(88), dp(44));
-            cell.rightMargin = dp(5);
-            header.addView(action, cell);
-        }
         play = button("Play", () -> {
-            if (audio.playing) stopPlayback();
-            else if (audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            if (audio.playing) pausePlayback();
+            else if (acquireAudioFocus()) {
                 message = "";
                 audio.play(true);
                 updateButtons();
                 deck.invalidate();
             } else notice("Audio focus unavailable");
         });
-        header.addView(play, new LinearLayout.LayoutParams(dp(96), dp(44)));
-        root.addView(header, new LinearLayout.LayoutParams(-1, dp(46)));
+        play.setSoundEffectsEnabled(false);
+        for (Button action : new Button[]{libraryButton, projectsButton, captureButton, play}) {
+            distribute(transport, action);
+        }
+        sidebar.addView(transport, new LinearLayout.LayoutParams(-1, -2));
+        panels = new NoutPanels(this, prefs, buildDeckControls());
+        LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        panelParams.topMargin = dp(4);
+        sidebar.addView(panels, panelParams);
 
-        PanelPair pair = new PanelPair();
-        deck = new NoutDeck(this);
-        pair.addView(deck);
-        LinearLayout controls = buildDeckControls();
-        panels = new NoutPanels(this, prefs, controls);
-        pair.addView(panels);
-        root.addView(pair, new LinearLayout.LayoutParams(-1, 0, 1));
         status = label("", 12, MUTED);
         status.setSingleLine();
         status.setEllipsize(TextUtils.TruncateAt.END);
-        root.addView(status, new LinearLayout.LayoutParams(-1, dp(30)));
+        status.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        projectTitle = label("", 13, MUTED);
+        projectTitle.setSingleLine();
+        projectTitle.setEllipsize(TextUtils.TruncateAt.END);
+        if (thor) {
+            LinearLayout info = row();
+            info.setPadding(inset, 0, inset, 0);
+            projectTitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            info.addView(projectTitle, new LinearLayout.LayoutParams(0, -1, 1));
+            info.addView(status, new LinearLayout.LayoutParams(0, -1, 7));
+            sidebar.addView(info, new LinearLayout.LayoutParams(-1, dp(25)));
+            thorControls = sidebar;
+        } else {
+            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, dp(22));
+            statusParams.setMargins(inset, 0, inset, 0);
+            sidebar.addView(status, statusParams);
+
+            LinearLayout footer = row();
+            footer.setPadding(inset, 0, inset, 0);
+            projectTitle.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams projectParams = new LinearLayout.LayoutParams(0, -1, 1);
+            projectParams.rightMargin = dp(10);
+            footer.addView(projectTitle, projectParams);
+            TextView title = label("NOUT", 18, INK);
+            title.setLetterSpacing(.12f);
+            title.setSingleLine();
+            footer.addView(title, new LinearLayout.LayoutParams(-2, -1));
+            sidebar.addView(footer, new LinearLayout.LayoutParams(-1, dp(27)));
+        }
+
+        ViewGroup workspace;
+        if (thor) {
+            ThorTopPair pair = new ThorTopPair();
+            pair.addView(deck);
+            pair.addView(panels.thorLayersPad(this));
+            workspace = pair;
+        } else {
+            PanelPair pair = new PanelPair();
+            pair.addView(deck);
+            pair.addView(sidebar);
+            workspace = pair;
+        }
+        root.addView(workspace, new LinearLayout.LayoutParams(-1, -1));
         captureRoot = root;
         setContentView(root);
         updateButtons();
+        if (thor && started) showThorPresentation();
     }
 
     private void showCapture() {
@@ -237,7 +409,7 @@ public final class NoutActivity extends Activity {
             return;
         }
         if (captureStarting) return;
-        new AlertDialog.Builder(this).setTitle("Capture")
+        alert().setTitle("Capture")
                 .setMessage("Record a take on the tablet or enable sharing with the computer connected by USB.")
                 .setNeutralButton("Record on tablet", (dialog, which) -> showTabletFormats())
                 .setNegativeButton("Cancel", null)
@@ -252,7 +424,7 @@ public final class NoutActivity extends Activity {
         captureWorker.execute(() -> {
             try {
                 NoutCapture server = new NoutCapture(getAssets(), NoutCapture.recordingFolder(getFilesDir()),
-                        getCacheDir(), store);
+                        getCacheDir(), store, prefs::getAll, this::deleteSharedSample);
                 ui.post(() -> {
                     if (isDestroyed() || request != captureRequest) {
                         server.close();
@@ -275,7 +447,7 @@ public final class NoutActivity extends Activity {
     }
 
     private void showCaptureCode() {
-        captureDialog = new AlertDialog.Builder(this).setTitle("USB sharing on")
+        captureDialog = alert().setTitle("USB sharing on")
                 .setMessage("Pairing code " + capture.code + "\n\nOpen NOUT USB on your computer. This browser stays paired until sharing ends.")
                 .setNeutralButton("Stop sharing", (dialog, which) -> stopCapture())
                 .setNegativeButton("Record on tablet", (dialog, which) -> showTabletFormats())
@@ -310,19 +482,24 @@ public final class NoutActivity extends Activity {
 
     private void showTabletFormats() {
         if (tabletTake || requestingScreen) return;
-        String[] formats = {"Video + stereo audio · MP4", "Stereo audio only · WAV"};
-        new AlertDialog.Builder(this).setTitle("Record on tablet").setItems(formats, (dialog, choice) -> {
-            if (choice == 0) requestTabletVideo();
+        boolean thor = thorBuild();
+        String[] formats = thor ? new String[]{"Upper screen + stereo audio · MP4",
+                "Both screens + stereo audio · MP4", "Stereo audio only · WAV"}
+                : new String[]{"Video + stereo audio · MP4", "Stereo audio only · WAV"};
+        alert().setTitle("Record on tablet").setItems(formats, (dialog, choice) -> {
+            if (choice < formats.length - 1) requestTabletVideo(choice == 1);
             else beginTabletWav();
         }).setNegativeButton("Cancel", null).show();
     }
 
-    private void requestTabletVideo() {
+    private void requestTabletVideo(boolean bothScreens) {
         if (Build.VERSION.SDK_INT < 29) { notice("Video recording needs Android 10 or newer."); return; }
-        new AlertDialog.Builder(this).setTitle("Record the NOUT screen")
-                .setMessage("The video records the display while NOUT is open. Leaving NOUT ends the take.")
+        alert().setTitle("Record the NOUT screen")
+                .setMessage((bothScreens ? "The video stacks both displays with an animated Thor controller overlay."
+                        : "The video records the display while NOUT is open.") + " Leaving NOUT ends the take.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue", (dialog, which) -> {
+                    bothScreensTake = bothScreens;
                     requestingScreen = true;
                     updateCaptureButton();
                     try {
@@ -343,6 +520,31 @@ public final class NoutActivity extends Activity {
         Intent grant = screenGrant;
         screenGrant = null;
         beginTabletTake();
+        startGrantedVideo(grant, SystemClock.uptimeMillis() + 2500);
+    }
+
+    private void startGrantedVideo(Intent grant, long deadline) {
+        if (isDestroyed()) return;
+        if (!started || savingTake) {
+            finishTabletTake("Recording stopped before it could start.");
+            return;
+        }
+        int width = captureRoot.getWidth(), height = captureRoot.getHeight();
+        if (bothScreensTake && captureRoot.getDisplay() != null) {
+            // Projection mirrors the whole upper display even while consent is changing its window insets.
+            Point upper = new Point();
+            captureRoot.getDisplay().getRealSize(upper);
+            width = upper.x;
+            height = upper.y;
+        }
+        Window lowerWindow = bothScreensTake && thorPresentation != null ? thorPresentation.getWindow() : null;
+        View lower = lowerWindow == null ? null : lowerWindow.peekDecorView();
+        if (width <= 0 || height <= 0 || bothScreensTake && (lower == null || !lower.isAttachedToWindow()
+                || lower.getWidth() <= 0 || lower.getHeight() <= 0)) {
+            if (SystemClock.uptimeMillis() < deadline) ui.postDelayed(() -> startGrantedVideo(grant, deadline), 33);
+            else finishTabletTake("The NOUT displays are unavailable for recording.");
+            return;
+        }
         ResultReceiver results = new ResultReceiver(ui) {
             @Override protected void onReceiveResult(int code, Bundle data) {
                 if (code == NoutRecordService.STARTED) tabletTakeStarted();
@@ -350,9 +552,16 @@ public final class NoutActivity extends Activity {
             }
         };
         try {
-            startForegroundService(new Intent(this, NoutRecordService.class).putExtra("grant", grant)
-                    .putExtra("reply", results).putExtra("width", captureRoot.getWidth())
-                    .putExtra("height", captureRoot.getHeight()));
+            Intent service = new Intent(this, NoutRecordService.class).putExtra("grant", grant)
+                    .putExtra("reply", results).putExtra("width", width).putExtra("height", height);
+            if (bothScreensTake) {
+                Bundle screens = new Bundle();
+                // The recorder service runs in the app process and uses our live presentation window.
+                screens.putBinder(NoutRecordService.LOWER_SCREEN, new NoutDualScreenVideo.Source(
+                        lowerWindow, width, height, lower.getWidth(), lower.getHeight(), thorController.captureControls));
+                service.putExtras(screens);
+            }
+            startForegroundService(service);
         } catch (RuntimeException failure) {
             finishTabletTake("Could not start screen recording.");
         }
@@ -361,7 +570,7 @@ public final class NoutActivity extends Activity {
     private void beginTabletWav() {
         beginTabletTake();
         try {
-            NoutTake.start(NoutCapture.recordingFolder(getFilesDir()), null, ui, 0, 0, 0,
+            NoutTake.start(NoutCapture.recordingFolder(getFilesDir()), null, null, ui, 0, 0, 0,
                     new NoutTake.Listener() {
                         @Override public void started() { tabletTakeStarted(); }
                         @Override public void finished(String message) { finishTabletTake(message); }
@@ -393,7 +602,7 @@ public final class NoutActivity extends Activity {
     }
 
     private void finishTabletTake(String result) {
-        requestingScreen = tabletTake = taking = savingTake = false;
+        requestingScreen = tabletTake = taking = savingTake = bothScreensTake = false;
         if (isDestroyed()) return;
         updateCaptureButton();
         notice(result);
@@ -402,15 +611,17 @@ public final class NoutActivity extends Activity {
 
     private LinearLayout buildDeckControls() {
         LinearLayout controls = column();
-        controls.addView(label("HEAD", 12, MUTED));
+        addSectionHeading(controls, "HEAD");
         LinearLayout heads = row();
         for (int head = 0; head < headButtons.length; head++) {
             final int index = head;
-            headButtons[head] = button("H" + (head + 1), () -> selectHead(index));
+            headButtons[head] = selectionButton("H" + (head + 1), () -> selectHead(index));
             distribute(heads, headButtons[head]);
         }
         controls.addView(heads);
         readout = label("", 13, MUTED);
+        readout.setSingleLine();
+        readout.setEllipsize(TextUtils.TruncateAt.END);
         controls.addView(readout, new LinearLayout.LayoutParams(-1, dp(30)));
         LinearLayout rateRow = row();
         rateRow.addView(label("Rate", 14, INK));
@@ -420,57 +631,77 @@ public final class NoutActivity extends Activity {
         controls.addView(rateRow, new LinearLayout.LayoutParams(-1, dp(22)));
         rate = new NoutSlider(this);
         rate.setMax(160);
+        if (thorBuild()) rate.setKeyProgressIncrement(10);
         rate.setContentDescription("Head playback rate");
         rate.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (!fromUser) return;
                 int head = selectedHead;
                 float speed = (value - 80) / 40f;
                 rates[head] = speed;
-                audio.command(() -> audio.engine.setRate(head, speed));
+                audio.setRate(head, speed);
                 rateValue.setText(speedText(speed));
+                if (!dragging) persistRate(head);
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
-            @Override public void onStopTrackingTouch(SeekBar bar) { persistRate(selectedHead); }
+            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                persistRate(selectedHead);
+            }
         });
         controls.addView(rate, new LinearLayout.LayoutParams(-1, dp(39)));
-        LinearLayout manual = row();
-        mode = button(DRAG_NAMES[BOTH], () -> {
-            dragMode = (dragMode + 1) % DRAG_NAMES.length;
+        mode = new NoutDropdown(this, "Drag mode", DRAG_NAMES, value -> {
+            dragMode = value;
             updateButtons();
         });
-        distribute(manual, mode);
-        distribute(manual, button("Reverse", () -> changeSpeed(-rates[selectedHead])));
-        distribute(manual, button("1×", () -> changeSpeed(1f)));
-        controls.addView(manual);
-        controls.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        LinearLayout motionHeader = row();
-        motionHeader.addView(heading("MOTION"), new LinearLayout.LayoutParams(0, -2, 1));
-        motionMode = button("Single head", () -> {
+        Button reverse = button("Reverse", () -> changeSpeed(-rates[selectedHead]));
+        Button normalRate = button("1×", () -> changeSpeed(1f));
+        motionMode = button("Head", () -> {
             groupMotion = !groupMotion;
             updateButtons();
         });
-        motionHeader.addView(motionMode, new LinearLayout.LayoutParams(dp(104), dp(34)));
-        controls.addView(motionHeader);
-        LinearLayout motionRow = row();
-        record = button("Rec motion", () -> {
-            if (take != null) return;
-            armed = !armed;
-            updateButtons();
+        record = button("Rec", () -> {
+            if (thorBuild()) {
+                long time = SystemClock.uptimeMillis();
+                if (take != null) finishMotionTake(false, time);
+                else beginMotionTake(selectedHead, MotionInput.UNCLAIMED,
+                        dragMode != ANGLE, dragMode != RADIUS, time);
+            } else if (take == null) {
+                armed = !armed;
+                updateButtons();
+            }
         });
-        motion = button("Motion off", () -> changeMotion(false));
+        motion = button("Loop off", () -> changeMotion(false));
         clear = button("Clear", () -> changeMotion(true));
-        distribute(motionRow, record);
-        distribute(motionRow, motion);
-        distribute(motionRow, clear);
-        controls.addView(motionRow);
-
-        controls.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        controls.addView(heading("SOURCES"));
+        if (thorBuild()) {
+            LinearLayout performance = row();
+            for (Button control : new Button[]{mode.button, reverse, normalRate, motionMode, record, motion, clear}) {
+                distribute(performance, control);
+            }
+            controls.addView(performance);
+        } else {
+            LinearLayout manual = row();
+            distribute(manual, mode.button);
+            distribute(manual, reverse);
+            distribute(manual, normalRate);
+            controls.addView(manual);
+            controls.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+            addSectionHeading(controls, "MOTION");
+            LinearLayout motionRow = row();
+            distribute(motionRow, motionMode);
+            distribute(motionRow, record);
+            distribute(motionRow, motion);
+            distribute(motionRow, clear);
+            controls.addView(motionRow);
+            controls.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        }
+        addSectionHeading(controls, "SOURCES");
         LinearLayout rings = row();
         for (int slot = 0; slot < sourceButtons.length; slot++) {
             final int index = slot;
-            sourceButtons[slot] = button(slotName(index), () -> {
+            sourceButtons[slot] = selectionButton(slotName(index), () -> {
                 selectedSource = index;
                 updateButtons();
                 deck.invalidate();
@@ -481,9 +712,9 @@ public final class NoutActivity extends Activity {
         sourceLabel = label("", 13, MUTED);
         sourceLabel.setSingleLine();
         sourceLabel.setEllipsize(TextUtils.TruncateAt.END);
-        controls.addView(sourceLabel, new LinearLayout.LayoutParams(-1, dp(30)));
         sourceLevel = label("", 12, MUTED);
-        controls.addView(sourceLevel, new LinearLayout.LayoutParams(-1, dp(24)));
+        sourceLevel.setSingleLine();
+        sourceLevel.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout sourceActions = row();
         load = button("Import WAV", () -> pickWav(false));
         mic = button("Record mic", this::requestMic);
@@ -491,7 +722,21 @@ public final class NoutActivity extends Activity {
         distribute(sourceActions, mic);
         match = button("Match level", this::toggleMatch);
         distribute(sourceActions, match);
-        controls.addView(sourceActions);
+        if (thorBuild()) {
+            LinearLayout details = column();
+            details.addView(sourceLabel, new LinearLayout.LayoutParams(-1, dp(24)));
+            details.addView(sourceLevel, new LinearLayout.LayoutParams(-1, dp(24)));
+            LinearLayout footer = row();
+            footer.addView(details, new LinearLayout.LayoutParams(0, dp(48), 5));
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, -2, 6);
+            actionParams.leftMargin = dp(8);
+            footer.addView(sourceActions, actionParams);
+            controls.addView(footer);
+        } else {
+            controls.addView(sourceLabel, new LinearLayout.LayoutParams(-1, dp(30)));
+            controls.addView(sourceLevel, new LinearLayout.LayoutParams(-1, dp(24)));
+            controls.addView(sourceActions);
+        }
 
         return controls;
     }
@@ -502,14 +747,12 @@ public final class NoutActivity extends Activity {
 
     void buildOutputControl(LinearLayout controls) {
         LinearLayout outputRow = row();
-        outputRow.addView(label("Output", 14, INK));
+        outputRow.addView(label("Level", 14, INK));
         int initialDb = savedOutputDb();
         TextView value = label(outputText(initialDb), 14, ACTIVE);
         value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         outputRow.addView(value, new LinearLayout.LayoutParams(0, -1, 1));
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(22));
-        rowParams.topMargin = dp(12);
-        controls.addView(outputRow, rowParams);
+        controls.addView(outputRow, new LinearLayout.LayoutParams(-1, dp(22)));
 
         SeekBar output = new NoutSlider(this);
         output.setContentDescription("Output gain");
@@ -520,7 +763,7 @@ public final class NoutActivity extends Activity {
                 if (!fromUser) return;
                 int db = progress + NoutEngine.OUTPUT_MIN_DB;
                 value.setText(outputText(db));
-                audio.command(() -> audio.engine.setOutputDb(db));
+                audio.setOutputDb(db);
                 prefs.edit().putInt("outputDb", db).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
@@ -528,53 +771,69 @@ public final class NoutActivity extends Activity {
         });
         controls.addView(output, new LinearLayout.LayoutParams(-1, dp(39)));
         outputLevel = label("Peak —   RMS —", 12, MUTED);
-        controls.addView(outputLevel, new LinearLayout.LayoutParams(-1, dp(24)));
+        if (thorBuild()) {
+            LinearLayout meterRow = row();
+            meterRow.addView(outputLevel, new LinearLayout.LayoutParams(0, dp(34), 1));
+            outputBackend = button("", () -> {
+                audio.toggleOboe();
+                refreshOutputBackend();
+            });
+            meterRow.addView(outputBackend, new LinearLayout.LayoutParams(dp(128), dp(34)));
+            controls.addView(meterRow);
+            refreshOutputBackend();
+        } else {
+            controls.addView(outputLevel, new LinearLayout.LayoutParams(-1, dp(24)));
+        }
+    }
+
+    private void refreshOutputBackend() {
+        if (outputBackend == null) return;
+        String label = audio.oboeRequested() ? "Oboe (test)" : "AudioTrack";
+        if (!label.contentEquals(outputBackend.getText())) outputBackend.setText(label);
+        outputBackend.setEnabled(audio.canUseOboe() && !audio.playing && !audio.auditioning());
     }
 
     static String outputText(int db) {
         return (db > 0 ? "+" : "") + db + " dB";
     }
 
-    void captureFormantPosition() {
+    void captureHeadPosition() {
         int head = selectedHead;
         NoutEngine.Head cursor = audio.engine.heads[head];
         float phase = cursor.phaseOf(Math.round(cursor.radius));
         angles[head] = phase;
         prefs.edit().putFloat("angle" + head, phase).apply();
-        audio.command(() -> audio.engine.setFormantPosition(head, phase));
+        audio.setCuePosition(head, phase);
     }
 
     boolean micBusy() { return micStop != null; }
 
-    void grab(int head, boolean radial, boolean angular, long time) {
-        selectHead(head);
-        if (!audio.playing && !audio.auditioning()) stopPreview();
-        if (audio.playing || audio.auditioning()
-                || audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            audio.audition(head, true);
-        }
-        if (!armed) return;
-        if (take == null) take = new NoutMotionTake(time, groupMotion);
+    private boolean beginMotionTake(int head, MotionInput input, boolean radial, boolean angular, long time) {
+        if (loading || micBusy() || take != null) return false;
+        take = new NoutMotionTake(time, groupMotion);
+        motionInput = input;
+        motionStartedAt = time;
+        NoutEngine.Head cursor = audio.engine.heads[head];
+        float radius = cursor.radius;
+        float angle = cursor.phaseOf(Math.round(radius));
+        radii[head] = radius;
+        angles[head] = angle;
         take.grab(head, radial, angular, time);
+        take.write(head, radius, angle, time);
         updateButtons();
+        return true;
     }
 
-    void drag(int head, float radius, float phase, boolean angular, float capturedAngle, long time) {
-        if (radius >= 0) radii[head] = radius;
-        if (angular && phase >= 0) angles[head] = phase;
-        if (take != null) take.write(head, radius, capturedAngle, time);
-        audio.move(head, radius, phase, true, angular);
-    }
-
-    void release(int head, boolean cancelled, long time) {
-        audio.move(head, -1, -1, false, false);
-        boolean auditioning = audio.auditioning();
-        audio.audition(head, false);
-        if (auditioning && !audio.auditioning() && !audio.playing) audioManager.abandonAudioFocusRequest(focus);
-        prefs.edit().putFloat("radius" + head, radii[head]).putFloat("angle" + head, angles[head]).apply();
-        if (take == null || (!cancelled && !take.release(head))) return;
-        NoutEngine.Motion[] result = cancelled ? null : take.finish(time, groupMotion ? NoutStore.newId() : null);
+    private void finishMotionTake(boolean cancelled, long time) {
+        NoutMotionTake activeTake = take;
+        if (activeTake == null) return;
+        long finishedAt = thorBuild()
+                ? Math.max(time, motionStartedAt + NoutMotionTake.MIN_MS) : time;
+        NoutEngine.Motion[] result = cancelled ? null
+                : activeTake.finish(finishedAt, groupMotion ? NoutStore.newId() : null);
         take = null;
+        motionInput = MotionInput.NONE;
+        motionStartedAt = 0;
         armed = false;
         int changed = 0;
         if (result != null) {
@@ -590,11 +849,120 @@ public final class NoutActivity extends Activity {
         updateButtons();
     }
 
+    private void beginHeadGesture(int head, boolean radial, boolean angular, MotionInput input, long time) {
+        selectHead(head);
+        if (!audio.playing && !audio.auditioning()) stopPreview();
+        if (audio.playing || audio.auditioning() || acquireAudioFocus()) {
+            audio.audition(head, true);
+        }
+        if (take == null) return;
+        claimMotionInput(input);
+        take.grab(head, radial, angular, time);
+        NoutEngine.Head cursor = audio.engine.heads[head];
+        take.write(head, cursor.radius, cursor.phaseOf(Math.round(cursor.radius)), time);
+        updateButtons();
+    }
+
+    void grab(int head, boolean radial, boolean angular, long time) {
+        if (!thorBuild() && armed && take == null) {
+            beginMotionTake(head, MotionInput.TOUCH, radial, angular, time);
+        }
+        beginHeadGesture(head, radial, angular, MotionInput.TOUCH, time);
+    }
+
+    void drag(int head, float radius, float phase, boolean angular, float capturedAngle, long time) {
+        claimMotionInput(MotionInput.TOUCH);
+        drag(head, radius, phase, angular, capturedAngle, time, Float.NaN);
+    }
+
+    private void claimMotionInput(MotionInput input) {
+        if (take != null && motionInput == MotionInput.UNCLAIMED) motionInput = input;
+    }
+
+    private void drag(int head, float radius, float phase, boolean angular, float capturedAngle,
+                      long time, float angularVelocity) {
+        if (radius >= 0) radii[head] = radius;
+        if (angular && phase >= 0) angles[head] = phase;
+        if (take != null) take.write(head, radius, capturedAngle, time);
+        audio.move(head, radius, phase, true, angular, time, angularVelocity);
+    }
+
+    private void releaseHeadGesture(int head, boolean cancelled, long time, MotionInput input) {
+        audio.move(head, -1, -1, false, false, time, 0);
+        boolean auditioning = audio.auditioning();
+        audio.audition(head, false);
+        if (auditioning && !audio.auditioning() && !audio.playing) audioManager.abandonAudioFocusRequest(focus);
+        prefs.edit().putFloat("radius" + head, radii[head]).putFloat("angle" + head, angles[head]).apply();
+        if (take == null) return;
+        claimMotionInput(input);
+        take.release(head);
+        if (motionInput == input && (cancelled || input == MotionInput.TOUCH)) {
+            finishMotionTake(cancelled, time);
+        }
+    }
+
+    void release(int head, boolean cancelled, long time) {
+        releaseHeadGesture(head, cancelled, time, MotionInput.TOUCH);
+    }
+
     void selectHead(int head) {
+        if (head != selectedHead && thorController != null) {
+            thorController.zoneHeadChanged();
+            panels.selectLayersHead(head);
+        }
         selectedHead = head;
         updateButtons();
         panels.refresh();
     }
+
+    boolean controllerBeginHead(int head, long time) {
+        if (loading || micBusy()) return false;
+        beginHeadGesture(head, true, true, MotionInput.JOYSTICK, time);
+        return true;
+    }
+
+    void controllerMoveHead(int head, float radius, float phase, float angularVelocity, long time) {
+        claimMotionInput(MotionInput.JOYSTICK);
+        drag(head, radius, phase, true, phase, time, angularVelocity);
+    }
+
+    void controllerEndHead(int head, boolean cancelled, long time) {
+        if (!cancelled) {
+            NoutEngine.Head cursor = audio.engine.heads[head];
+            radii[head] = cursor.radius;
+            angles[head] = cursor.phaseOf(Math.round(cursor.radius));
+        }
+        releaseHeadGesture(head, cancelled, time, MotionInput.JOYSTICK);
+    }
+    boolean controllerHeadRecording() { return take != null; }
+    float controllerHeadRadius(int head) { return audio.engine.heads[head].radius; }
+    float controllerHeadPhase(int head) {
+        NoutEngine.Head cursor = audio.engine.heads[head];
+        return cursor.phaseOf(Math.round(cursor.radius));
+    }
+    boolean controllerPositionReady() { return !loading && !micBusy(); }
+    void controllerSeekHead(int head, float radius, float phase, long time) {
+        if (!controllerPositionReady() || take != null) return;
+        thorController.releaseForSeek(head, time);
+        deck.releaseHead(head, time);
+        radii[head] = radius;
+        angles[head] = phase;
+        looping[head] = false;
+        prefs.edit().putFloat("radius" + head, radius).putFloat("angle" + head, phase)
+                .putBoolean("loop" + head, false).apply();
+        audio.seekHead(head, radius, phase);
+        updateButtons();
+        deck.invalidate();
+    }
+    void markCue(int cue) { panels.markCue(cue); }
+    void triggerCue(int cue, long time) { panels.triggerCue(cue, time); }
+    void controllerBeginLayersMove() { panels.controllerBeginLayersMove(); }
+    void controllerMoveLayers(float dx, float dy, long time) { panels.controllerMoveLayers(dx, dy, time); }
+    void controllerCommitLayers() { panels.controllerCommitLayers(); }
+    boolean controllerCenterLayers() { return panels.controllerCenterLayers(); }
+    void cancelControllerLayerRecording(long time) { panels.cancelControllerLayerRecording(time); }
+    void controllerRingsTouched() { if (thorController != null) thorController.ringsTouched(); }
+    void controllerLayersTouched() { if (thorController != null) thorController.layersTouched(); }
 
     void invalidateDeck() { deck.invalidate(); }
 
@@ -610,7 +978,7 @@ public final class NoutActivity extends Activity {
     private void changeSpeed(float speed) {
         int head = selectedHead;
         rates[head] = speed;
-        audio.command(() -> audio.engine.setRate(head, speed));
+        audio.setRate(head, speed);
         persistRate(head);
         updateButtons();
     }
@@ -673,7 +1041,7 @@ public final class NoutActivity extends Activity {
         });
     }
 
-    private static void writeMotionTrack(SharedPreferences.Editor editor, String key, float[] values)
+    static void writeMotionTrack(SharedPreferences.Editor editor, String key, float[] values)
             throws JSONException {
         if (values == null) {
             editor.remove(key);
@@ -684,7 +1052,7 @@ public final class NoutActivity extends Activity {
         editor.putString(key, points.toString());
     }
 
-    private float[] readMotionTrack(String key, float max) throws JSONException {
+    float[] readMotionTrack(String key, float max) throws JSONException {
         String data = prefs.getString(key, null);
         if (data == null) return null;
         JSONArray points = new JSONArray(data);
@@ -705,7 +1073,7 @@ public final class NoutActivity extends Activity {
             rates[head] = prefs.getFloat("rate" + head, DEFAULT_RATES[head]);
             radii[head] = prefs.getFloat("radius" + head, head);
             angles[head] = prefs.getFloat("angle" + head, NoutEngine.defaultAngle(head));
-            audio.command(() -> audio.engine.resetPosition(head, radii[head], angles[head], rates[head]));
+            audio.resetPosition(head, radii[head], angles[head], rates[head]);
             motions[head] = null;
             looping[head] = false;
             try {
@@ -737,11 +1105,31 @@ public final class NoutActivity extends Activity {
         updateButtons();
     }
 
-    private void stopPlayback() {
-        if (audio.playing) audio.play(false);
+    private void pausePlayback() {
+        audio.play(false);
         audio.stopAuditions();
+        releaseFocusAfterPause = true;
+        updateButtons();
+        deck.invalidate();
+    }
+
+    private void stopPlayback() {
+        audio.stopPlayback();
+        releaseFocusAfterPause = false;
         audioManager.abandonAudioFocusRequest(focus);
         updateButtons();
+    }
+
+    private void refreshOutputWarmth() {
+        audio.keepOutputOpen(started && !micBusy() && !warmthSuspendedByFocus);
+    }
+
+    private boolean acquireAudioFocus() {
+        if (audioManager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false;
+        releaseFocusAfterPause = false;
+        warmthSuspendedByFocus = false;
+        refreshOutputWarmth();
+        return true;
     }
 
     void pickWav(boolean library) {
@@ -810,7 +1198,7 @@ public final class NoutActivity extends Activity {
     private Loaded importSample(Uri uri, boolean assign) throws IOException {
         try (InputStream input = getContentResolver().openInputStream(uri)) {
             if (input == null) throw new IOException("WAV could not open");
-            NoutWave.Sample sample = NoutWave.read(input);
+            NoutWave.Sample sample = NoutWave.readImport(input);
             String name = "Imported WAV";
             try (android.database.Cursor details = getContentResolver().query(uri,
                     new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
@@ -846,10 +1234,12 @@ public final class NoutActivity extends Activity {
     private void startMic(int slot) {
         if (loading || micBusy()) return;
         deck.cancel();
+        if (take != null) finishMotionTake(true, SystemClock.uptimeMillis());
         armed = false;
         stopPlayback();
         AtomicBoolean stop = new AtomicBoolean();
         micStop = stop;
+        refreshOutputWarmth();
         notice("Recording ring " + slotName(slot) + " · 0 s");
         updateButtons();
         files.execute(() -> {
@@ -980,24 +1370,26 @@ public final class NoutActivity extends Activity {
         useSource(slot, loaded.sample, loaded.entry.name, loaded.match);
     }
 
-    void assignSample(int slot, NoutStore.Entry entry) {
+    void assignSample(int slot, NoutStore.Entry entry, Consumer<String> assigned) {
+        stopPreview();
         work("Load sample", () -> loadSample(entry.id, new HashMap<>()), loaded -> {
             assignLoaded(slot, loaded);
-            notice(entry.name + " loaded on ring " + slotName(slot));
+            String note = loaded.entry.name + " loaded on ring " + slotName(slot);
+            notice(note);
+            assigned.accept(note);
         });
     }
 
     void showLibrary() {
-        int slot = selectedSource;
         work("Sample library", () -> {
             List<NoutStore.Entry> entries = store.library();
             for (int demo = 0; demo < demos.length; demo++) entries.add(demoEntry(demo));
             return entries;
-        }, entries -> browser.library(entries, slot));
+        }, browser::library);
     }
 
     void renameSample(NoutStore.Entry entry, String name) {
-        work("Rename sample", () -> { store.rename(entry, name); return name; }, renamed -> {
+        work("Rename sample", () -> { store.rename(entry.id, name); return name; }, renamed -> {
             for (int slot = 0; slot < sourceNames.length; slot++) {
                 if (entry.id.equals(prefs.getString(NoutStore.ringKey(slot), null))) sourceNames[slot] = renamed;
             }
@@ -1012,6 +1404,39 @@ public final class NoutActivity extends Activity {
                 name -> { notice(name + " removed from library"); showLibrary(); });
     }
 
+    private boolean deleteSharedSample(String id) throws IOException {
+        CompletableFuture<Boolean> deletion = new CompletableFuture<>();
+        // Check on the UI thread after any preceding load has committed its ring assignment.
+        // The file worker then orders deletion with new loads, renames and project saves.
+        if (!ui.post(() -> {
+            if (deletion.isDone()) return;
+            if (isDestroyed() || loading || micBusy()) {
+                deletion.complete(false);
+                return;
+            }
+            files.execute(() -> {
+                if (deletion.isDone()) return;
+                try {
+                    store.removeSample(id, NoutStore.snapshot(prefs.getAll()));
+                    deletion.complete(true);
+                } catch (IOException | RuntimeException failure) {
+                    deletion.completeExceptionally(failure);
+                }
+            });
+        })) return false;
+        try {
+            return deletion.get();
+        } catch (InterruptedException stopped) {
+            deletion.cancel(false);
+            Thread.currentThread().interrupt();
+            throw new IOException("Sharing stopped.", stopped);
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException("NOUT could not delete this sample.", cause);
+        }
+    }
+
     void preview(NoutStore.Entry entry) {
         if (preview != null) {
             boolean same = entry.id.equals(previewId);
@@ -1019,7 +1444,7 @@ public final class NoutActivity extends Activity {
             if (same) return;
         }
         stopPlayback();
-        if (audioManager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+        if (!acquireAudioFocus()) {
             browser.failure("Audio focus unavailable");
             return;
         }
@@ -1070,7 +1495,7 @@ public final class NoutActivity extends Activity {
         Map<String, Object> draft = NoutStore.snapshot(prefs.getAll());
         boolean edited = currentProject == null ? !draft.isEmpty() : !currentProject.values.equals(draft);
         if (!edited) { next.run(); return; }
-        new AlertDialog.Builder(this).setTitle("Save changes to " + projectName() + "?")
+        alert().setTitle("Save changes to " + projectName() + "?")
                 .setNegativeButton("Cancel", null).setNeutralButton("Discard", (dialog, which) -> next.run())
                 .setPositiveButton("Save", (dialog, which) -> saveProject(false, next)).show();
     }
@@ -1139,6 +1564,7 @@ public final class NoutActivity extends Activity {
     }
 
     private void applySession(Session session) {
+        if (thorController != null) thorController.cancel();
         SharedPreferences.Editor editor = prefs.edit().clear().putBoolean(NoutStore.MIGRATED, true);
         if (session.project != null) {
             editor.putString(NoutStore.ACTIVE, session.project.id);
@@ -1158,13 +1584,15 @@ public final class NoutActivity extends Activity {
         currentProject = session.project;
         selectedSource = selectedHead = dragMode = 0;
         take = null;
+        motionInput = MotionInput.NONE;
+        motionStartedAt = 0;
         armed = groupMotion = false;
         for (int slot = 0; slot < session.rings.length; slot++) {
             Loaded data = session.rings[slot];
             installSource(slot, data.sample, data.entry.name, data.match);
         }
         int db = savedOutputDb();
-        audio.command(() -> audio.engine.setOutputDb(db));
+        audio.setOutputDb(db);
         buildInterface();
         restorePerformance();
         notice(session.project == null ? "New project" : "Opened " + session.project.name);
@@ -1176,7 +1604,7 @@ public final class NoutActivity extends Activity {
         if (loading || micBusy()) return;
         loading = true;
         updateButtons();
-        AlertDialog progress = new AlertDialog.Builder(this).setTitle(title)
+        AlertDialog progress = alert().setTitle(title)
                 .setView(new android.widget.ProgressBar(this)).setCancelable(false).show();
         files.execute(() -> {
             T result = null;
@@ -1204,13 +1632,11 @@ public final class NoutActivity extends Activity {
     }
 
     private void installSource(int slot, NoutWave.Sample sample, String name, boolean boost) {
+        sample.setPeakCount(performance.waveformPoints);
         sources[slot] = sample;
         sourceNames[slot] = name;
         matching[slot] = boost;
-        audio.command(() -> {
-            audio.engine.updateSample(slot, sample);
-            audio.engine.matchSource(slot, boost);
-        });
+        audio.updateSample(slot, sample, boost);
     }
 
     private void reportFailure(Exception error) {
@@ -1226,6 +1652,7 @@ public final class NoutActivity extends Activity {
         ui.post(() -> {
             if (isDestroyed()) return;
             micStop = null;
+            refreshOutputWarmth();
             loading = false;
             notice(note);
             updateButtons();
@@ -1237,7 +1664,7 @@ public final class NoutActivity extends Activity {
         boolean enabled = !matching[slot];
         matching[slot] = enabled;
         prefs.edit().putBoolean("match" + slot, enabled).apply();
-        audio.command(() -> audio.engine.matchSource(slot, enabled));
+        audio.matchSource(slot, enabled);
         updateButtons();
     }
 
@@ -1262,28 +1689,35 @@ public final class NoutActivity extends Activity {
         match.setEnabled(!busy && !loading);
         shade(match, matching[selectedSource], ACTIVE);
         match.setContentDescription(matching[selectedSource] ? "Match level on" : "Match level off");
-        mic.setEnabled(!loading && (!busy || !micStop.get()));
+        mic.setEnabled(!loading && take == null && (!busy || !micStop.get()));
         mic.setText(busy ? "Stop mic" : "Record mic");
         mic.setContentDescription(busy ? "Stop microphone recording" : "Record built-in microphone to selected ring");
         shade(mic, busy, RECORD);
-        mode.setText(DRAG_NAMES[dragMode]);
-        mode.setEnabled(take == null);
+        mode.set(dragMode);
+        mode.button.setEnabled(take == null);
         motionMode.setEnabled(!busy && take == null);
-        motionMode.setText(groupMotion ? "Group" : "Single head");
+        motionMode.setText(groupMotion ? "Group" : "Head");
         motionMode.setContentDescription(groupMotion ? "Motion capture scope: Group" : "Motion capture scope: Single head");
         shade(motionMode, groupMotion, ACTIVE);
-        record.setEnabled(!busy && take == null);
-        record.setText(take != null ? "Recording" : armed ? (groupMotion ? "Group armed" : "Motion armed") : "Rec motion");
-        shade(record, armed, RECORD);
+        boolean immediateRecord = thorBuild();
+        record.setEnabled(!busy && !loading && (immediateRecord || take == null));
+        record.setText(immediateRecord ? take != null ? "Stop rec" : "Rec"
+                : take != null ? "Recording" : armed ? "Armed" : "Rec");
+        record.setContentDescription(immediateRecord
+                ? take != null ? "Stop motion recording and start its loop" : "Start motion recording now"
+                : take != null ? "Recording motion"
+                : armed ? "Disarm motion recording" : "Arm motion recording");
+        shade(record, immediateRecord ? take != null : armed, RECORD);
         int targets = motionTargets();
         int enabled = loopsOn(targets);
         boolean linked = Integer.bitCount(targets) > 1;
         boolean canEdit = targets != 0 && !busy && take == null;
         motion.setEnabled(canEdit);
-        String label = linked ? "Group" : "Motion";
-        motion.setText(label + (enabled == 0 ? " off" : enabled == targets ? " on" : " mixed"));
+        String loopState = enabled == 0 ? "off" : enabled == targets ? "on" : "mixed";
+        motion.setText("mixed".equals(loopState) ? "Mixed" : "Loop " + loopState);
+        motion.setContentDescription((linked ? "Group loop " : "Motion loop ") + loopState);
         shade(motion, enabled != 0, ACTIVE);
-        clear.setText(linked ? "Clear group" : "Clear");
+        clear.setContentDescription(linked ? "Clear group motion" : "Clear head motion");
         clear.setEnabled(canEdit);
         rate.setProgress(Math.round(rates[selectedHead] * 40) + 80);
         rateValue.setText(speedText(rates[selectedHead]));
@@ -1302,35 +1736,74 @@ public final class NoutActivity extends Activity {
         int nearest = Math.round(radius);
         int inner = (int) radius;
         int mix = Math.round((radius - inner) * 100);
-        String blend = mix == 0 || inner == 3 ? slotName(inner) : slotName(inner) + " → " + slotName(inner + 1) + " " + mix + "%";
+        String blend = mix == 0 || inner == 3 ? slotName(inner)
+                : slotName(inner) + "→" + slotName(inner + 1) + " " + mix + "%";
         NoutEngine.Motion gesture = motions[selectedHead];
         String description = "";
         if (gesture != null) {
-            String axes = gesture.angles == null ? "radius" : gesture.radii == null ? "angle" : "radius + angle";
-            description = String.format(Locale.US, "   ·   %.1f s %s", gesture.durationMs / 1000f, axes);
-            if (gesture.clock != null) description += " · group";
+            description = String.format(Locale.US, " · %.1fs%s", gesture.durationMs / 1000f,
+                    gesture.clock == null ? "" : " group");
         }
-        readout.setText(blend + "   ·   " + (int) (head.phaseOf(nearest) * 360) + "°" + description);
+        readout.setText(blend + " · " + (int) (head.phaseOf(nearest) * 360) + "°" + description);
     }
 
     private void refreshStatus() {
         if (!started) return;
+        if (releaseFocusAfterPause && (!audio.active || audio.outputIdle)
+                && !audio.playing && !audio.auditioning()) {
+            audioManager.abandonAudioFocusRequest(focus);
+            releaseFocusAfterPause = false;
+        }
+        String shadowStatus = performance.high ? audio.nativeShadowStatus() : "";
+        refreshOutputBackend();
         panels.refreshInspector();
         updateReadout();
-        if (audio.active) {
+        if (audio.active && !audio.outputIdle) {
             outputLevel.setText("Peak " + dbFs(audio.engine.outputPeak) + "   ·   RMS " + dbFs(audio.engine.outputRms));
         } else outputLevel.setText("Peak —   RMS —");
         if (!audio.error.isEmpty()) {
             play.setText("Play");
             status.setText(audio.error);
-        } else if (audio.active) {
-            status.setText(String.format(Locale.US, "%d Hz · %s%d frames · underruns %d", audio.outputRate,
-                    audio.fast ? "fast · " : "", audio.bufferFrames, audio.underruns));
-        } else status.setText(message.isEmpty() ? "Drag a head to scrub and blend" : message);
+        } else if (audio.active && !audio.outputIdle) {
+            if (performance.high) {
+                long now = SystemClock.uptimeMillis();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && now >= nextThermalCheck) {
+                    thermalStatus = powerManager.getCurrentThermalStatus();
+                    nextThermalCheck = now + 1000;
+                }
+                status.setText(String.format(Locale.US,
+                        "%s · %dk · %s%df · DSP %d/%d%% · u%d m%d · %s · %s",
+                        audio.oboeActive ? "Oboe" : performance.label,
+                        audio.outputRate / 1000, audio.fast ? "F" : "B",
+                        audio.bufferFrames, audio.renderAveragePercent, audio.renderPeakPercent,
+                        audio.underruns, audio.deadlineMisses, thermalText(thermalStatus), shadowStatus));
+            } else {
+                status.setText(String.format(Locale.US, "%d Hz · %s%d frames · underruns %d", audio.outputRate,
+                        audio.fast ? "fast · " : "", audio.bufferFrames, audio.underruns));
+            }
+        } else if (!message.isEmpty()) {
+            status.setText(message);
+        } else if (audio.active && audio.outputIdle && performance.high) {
+            status.setText((audio.oboeActive ? "Oboe" : "AudioTrack") + " · Output ready");
+        } else {
+            status.setText("Drag a head to scrub and blend");
+        }
         ui.postDelayed(refresh, 125);
     }
 
     private void notice(String note) { message = note; status.setText(note); }
+    private static String thermalText(int status) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "T —";
+        switch (status) {
+            case PowerManager.THERMAL_STATUS_LIGHT: return "T light";
+            case PowerManager.THERMAL_STATUS_MODERATE: return "T moderate";
+            case PowerManager.THERMAL_STATUS_SEVERE: return "T severe";
+            case PowerManager.THERMAL_STATUS_CRITICAL: return "T critical";
+            case PowerManager.THERMAL_STATUS_EMERGENCY: return "T emergency";
+            case PowerManager.THERMAL_STATUS_SHUTDOWN: return "T shutdown";
+            default: return "T cool";
+        }
+    }
     static String slotName(int slot) { return String.valueOf((char) ('A' + slot)); }
     private static String speedText(float speed) { return String.format(Locale.US, "%.2f×", speed); }
     int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -1345,10 +1818,19 @@ public final class NoutActivity extends Activity {
         label.setGravity(Gravity.CENTER_VERTICAL);
         return label;
     }
-    private TextView heading(String text) {
-        TextView label = label(text, 12, MUTED);
-        label.setPadding(0, dp(10), 0, dp(4));
-        return label;
+    void addSectionHeading(LinearLayout page, String title) {
+        View rule = new View(this);
+        rule.setBackgroundColor(SECTION_RULE);
+        rule.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
+        ruleParams.topMargin = dp(thorBuild() ? 3 : 6);
+        page.addView(rule, ruleParams);
+
+        TextView heading = label(title, 12, MUTED);
+        int headingPadding = dp(thorBuild() ? 2 : 4);
+        heading.setPadding(0, headingPadding, 0, headingPadding);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) heading.setAccessibilityHeading(true);
+        page.addView(heading, new LinearLayout.LayoutParams(-1, -2));
     }
     Button button(String text, Runnable action) {
         Button button = new Button(this);
@@ -1364,6 +1846,12 @@ public final class NoutActivity extends Activity {
         shade(button, false, ACTIVE);
         return button;
     }
+
+    Button selectionButton(String text, Runnable action) {
+        Button button = button(text, action);
+        if (thorBuild()) NoutPanelNavigation.selectOnFocus(button);
+        return button;
+    }
     void shade(Button button, boolean selected, int color) {
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x33ffffff),
@@ -1373,26 +1861,57 @@ public final class NoutActivity extends Activity {
         button.setAlpha(button.isEnabled() ? 1f : .48f);
     }
     void distribute(LinearLayout row, Button button) {
-        LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(44), 1);
+        LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(thorBuild() ? 40 : 44), 1);
         if (row.getChildCount() != 0) cell.leftMargin = dp(5);
         row.addView(button, cell);
     }
 
     private final class PanelPair extends ViewGroup {
-        private int side;
+        private int deckWidth, gap;
         PanelPair() { super(NoutActivity.this); }
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
-            int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
-            side = Math.max(0, Math.min((w - dp(10)) / 2, h));
-            int square = MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY);
-            for (int i = 0; i < getChildCount(); i++) getChildAt(i).measure(square, square);
-            setMeasuredDimension(w, h);
+            int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
+            gap = Math.min(width, dp(6));
+            int available = width - gap;
+            int controlMinimum = Math.min(dp(320), available / 2);
+            int desiredDeck = Math.min(available * 63 / 100, Math.max(height, available * 11 / 20));
+            deckWidth = Math.min(desiredDeck, available - controlMinimum);
+            int vertical = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
+            getChildAt(0).measure(MeasureSpec.makeMeasureSpec(deckWidth, MeasureSpec.EXACTLY), vertical);
+            getChildAt(1).measure(MeasureSpec.makeMeasureSpec(available - deckWidth, MeasureSpec.EXACTLY), vertical);
+            setMeasuredDimension(width, height);
         }
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-            int gap = dp(10), x = (right - left - side * 2 - gap) / 2, y = (bottom - top - side) / 2;
-            getChildAt(0).layout(x, y, x + side, y + side);
-            x += side + gap;
-            getChildAt(1).layout(x, y, x + side, y + side);
+            int height = bottom - top;
+            getChildAt(0).layout(0, 0, deckWidth, height);
+            getChildAt(1).layout(deckWidth + gap, 0, right - left, height);
+        }
+    }
+
+    /** Wide upper-screen workspace used only by the THOR package. */
+    private final class ThorTopPair extends ViewGroup {
+        private int ringSize, padSize, gap, padTop;
+
+        ThorTopPair() { super(NoutActivity.this); }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
+            gap = Math.min(width, dp(8));
+            int available = Math.max(0, width - gap * 2);
+            ringSize = Math.min(height, available);
+            padSize = Math.min(height, Math.max(0, available - ringSize));
+            padTop = Math.max(0, (height - padSize) / 2);
+            int exactRing = MeasureSpec.makeMeasureSpec(ringSize, MeasureSpec.EXACTLY);
+            int exactPad = MeasureSpec.makeMeasureSpec(padSize, MeasureSpec.EXACTLY);
+            getChildAt(0).measure(exactRing, exactRing);
+            getChildAt(1).measure(exactPad, exactPad);
+            setMeasuredDimension(width, height);
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            getChildAt(0).layout(0, 0, ringSize, ringSize);
+            int padLeft = ringSize + gap;
+            getChildAt(1).layout(padLeft, padTop, padLeft + padSize, padTop + padSize);
         }
     }
 
