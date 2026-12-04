@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <application android:label="NOUT THOR" android:allowBackup="false"
+    <application android:label="s3g NOUT" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name="com.s3g.nout.NoutRecordService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />

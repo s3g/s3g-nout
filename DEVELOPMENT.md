@@ -1,4 +1,4 @@
-# Developing NOUT
+# Developing s3g NOUT
 
 ## Build Android packages
 
@@ -9,7 +9,7 @@ live outside their standard locations.
 
 ```sh
 ./scripts/build-thor.sh
-adb install --no-streaming -r build/s3g-nout-thor.apk
+adb install --no-streaming -r build/s3g-nout-release.apk
 ```
 
 The primary package is `com.s3g.nout.thor`. To build the experimental

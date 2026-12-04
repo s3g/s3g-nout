@@ -8,8 +8,8 @@
   --muted: #b4c4c6;
   --mint: #b1f4da;
   --measure: 42rem;
-  --mono: ui-monospace, Menlo, Consolas, monospace;
-  font: 100%/1.65 system-ui, sans-serif;
+  --mono: Menlo, Monaco, "Courier New", monospace;
+  font: 100%/1.52 Arial, Helvetica, sans-serif;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -19,9 +19,9 @@ a { color: var(--mint); text-underline-offset: .2em; }
 a:hover { color: #fff; }
 a:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; }
 p { max-width: 67ch; margin: 0 0 1rem; }
-h1, h2 { line-height: 1.15; letter-spacing: -.025em; }
-h1 { font-size: clamp(2.45rem, 6vw, 4.8rem); margin: 0 0 1rem; }
-h2 { font-size: clamp(1.55rem, 4vw, 2.05rem); margin: 2.6rem 0 .85rem; }
+h1, h2 { font-weight: 700; text-transform: uppercase; }
+h1 { font-size: clamp(1.5625rem, 4vw, 2.375rem); line-height: 1.12; letter-spacing: -.025em; margin: 0 0 1rem; }
+h2 { font-size: 1.25rem; line-height: 1.22; letter-spacing: -.01em; margin: 2rem 0 .85rem; }
 h2[id] { scroll-margin-top: 1.5rem; }
 
 .skip { position: absolute; top: .5rem; left: 1rem; transform: translateY(-160%); }
@@ -33,8 +33,8 @@ h2[id] { scroll-margin-top: 1.5rem; }
   margin-inline: auto;
 }
 .site-bar { display: flex; align-items: center; gap: clamp(1rem, 3vw, 3rem); min-height: 4.125rem; }
-.brand { display: inline-flex; align-items: center; gap: .55rem; color: var(--ink); font-weight: 640; white-space: nowrap; text-decoration: none; }
-.brand span { color: var(--mint); font: 700 .99rem var(--mono); letter-spacing: .07em; }
+.brand { display: inline-flex; align-items: center; gap: .55rem; color: var(--ink); font-size: 1.0625rem; font-weight: 700; letter-spacing: .02em; white-space: nowrap; text-decoration: none; }
+.brand span { color: var(--muted); font-size: .875rem; text-transform: uppercase; }
 .main-nav { display: flex; gap: .22rem; align-items: center; flex-wrap: wrap; }
 .main-nav a, .repo { color: var(--muted); font-size: .9rem; text-decoration: none; }
 .main-nav a { display: block; padding: .43rem .7rem; border-radius: .25rem; }
@@ -45,8 +45,8 @@ h2[id] { scroll-margin-top: 1.5rem; }
 
 .shell { padding-block: clamp(2rem, 7vw, 5rem) 4rem; }
 .intro { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1fr); gap: clamp(2rem, 5vw, 5rem); align-items: center; padding-bottom: 2.5rem; }
-.intro h1 { color: var(--mint); font-size: clamp(3rem, 7vw, 6.5rem); letter-spacing: -.07em; }
-.lead { color: var(--muted); font-size: clamp(1.15rem, 2vw, 1.45rem); line-height: 1.45; }
+.intro h1 { color: var(--mint); font-size: clamp(2.25rem, 5vw, 3.25rem); line-height: 1.05; text-transform: none; }
+.lead { color: var(--muted); font-size: 1.0625rem; line-height: 1.55; }
 .intro-copy p { max-width: 46ch; }
 .intro-links { display: flex; gap: .9rem 1.2rem; align-items: center; flex-wrap: wrap; margin-top: 1.65rem; }
 .button { display: inline-block; padding: .55rem .9rem; border-radius: .25rem; color: var(--back); background: var(--mint); font-weight: 700; text-decoration: none; }
@@ -60,7 +60,7 @@ figcaption { font-size: .875rem; color: var(--muted); margin-top: .6rem; }
 .guide article > :first-child { margin-top: 0; }
 .intro + .guide { border-top: 1px solid var(--line); padding-top: 2.5rem; }
 .contents { align-self: start; position: sticky; top: 1.5rem; border-left: 1px solid var(--line); padding-left: 1rem; }
-.contents h2 { margin: 0 0 .5rem; font-size: 1rem; letter-spacing: normal; }
+.contents h2 { margin: 0 0 .5rem; font-size: 1rem; letter-spacing: .04em; }
 .contents a { display: block; color: var(--muted); font-size: .9rem; padding: .25rem 0; text-decoration: none; }
 .contents a:hover { color: var(--mint); text-decoration: underline; }
 
@@ -75,7 +75,7 @@ pre { margin: 1rem 0; overflow: auto; padding: .95rem; border: 1px solid var(--l
 table { width: 100%; border-collapse: collapse; margin: 1.2rem 0; font-size: .96rem; }
 td, th { text-align: left; vertical-align: top; padding: .7rem .72rem; border-bottom: 1px solid var(--line); }
 thead { background: var(--control); }
-tbody th { min-width: 7.35rem; font-weight: 620; }
+tbody th { min-width: 7.35rem; font-weight: 700; }
 tbody tr:nth-child(even) { background: var(--panel); }
 
 .site-footer { border-top: 1px solid var(--line); padding-block: 1.25rem 2rem; display: flex; gap: 1rem 2rem; flex-wrap: wrap; }
