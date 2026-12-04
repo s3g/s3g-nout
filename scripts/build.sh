@@ -45,16 +45,21 @@ trap 'rm -r -- "$STAGING"' EXIT
 mkdir -p "$STAGING/classes" "$STAGING/dex" "$STAGING/assets/capture"
 cp "$APP_DIR/licenses/"*.txt "$STAGING/assets/"
 cp "$APP_DIR/web/index.html" "$APP_DIR/web/style.css" "$APP_DIR/web/capture.js" "$STAGING/assets/capture/"
+cp "$APP_DIR/docs/assets/nout-icon.svg" "$STAGING/assets/capture/"
 
 javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" \
     -d "$STAGING/classes" "$APP_DIR/src/com/s3g/nout/"*.java
 jar cf "$STAGING/classes.jar" -C "$STAGING/classes" .
 "$BUILD_TOOLS/d8" --min-api "$MIN_SDK" --lib "$ANDROID_JAR" \
     --output "$STAGING/dex" "$STAGING/classes.jar"
-"$BUILD_TOOLS/aapt2" link --manifest "$MANIFEST" \
-    -A "$STAGING/assets" -I "$ANDROID_JAR" --min-sdk-version "$MIN_SDK" \
-    --target-sdk-version 34 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
-    -o "$STAGING/with-dex.apk"
+link_args=(--manifest "$MANIFEST" -A "$STAGING/assets" -I "$ANDROID_JAR"
+    --min-sdk-version "$MIN_SDK" --target-sdk-version 34
+    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -o "$STAGING/with-dex.apk")
+if [[ -n "${NOUT_RESOURCES:-}" ]]; then
+    "$BUILD_TOOLS/aapt2" compile --dir "$NOUT_RESOURCES" -o "$STAGING/resources.zip"
+    link_args+=("$STAGING/resources.zip")
+fi
+"$BUILD_TOOLS/aapt2" link "${link_args[@]}"
 zip -q -j "$STAGING/with-dex.apk" "$STAGING/dex/classes.dex"
 if [[ "${NOUT_NATIVE_AUDIO:-0}" == 1 ]]; then
     bash "$APP_DIR/scripts/build-native.sh"

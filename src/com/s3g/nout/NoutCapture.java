@@ -60,7 +60,7 @@ final class NoutCapture implements AutoCloseable {
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 15, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(4), task -> new Thread(task, "NOUT capture client"));
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
-    private final byte[] page, style, app;
+    private final byte[] page, style, app, icon;
     private final String token = UUID.randomUUID().toString();
     final String code = String.format(Locale.ROOT, "%08d", RANDOM.nextInt(100_000_000));
     private long pairAfter;
@@ -80,6 +80,7 @@ final class NoutCapture implements AutoCloseable {
         page = asset(assets, "capture/index.html");
         style = asset(assets, "capture/style.css");
         app = asset(assets, "capture/capture.js");
+        icon = asset(assets, "capture/nout-icon.svg");
         server = new ServerSocket();
         try {
             server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), 4);
@@ -136,6 +137,7 @@ final class NoutCapture implements AutoCloseable {
                 if (path.equals("/")) respond(out, "200 OK", page, "text/html; charset=utf-8");
                 else if (path.equals("/style.css")) respond(out, "200 OK", style, "text/css; charset=utf-8");
                 else if (path.equals("/capture.js")) respond(out, "200 OK", app, "text/javascript; charset=utf-8");
+                else if (path.equals("/nout-icon.svg")) respond(out, "200 OK", icon, "image/svg+xml");
                 else if (path.equals("/session") || path.equals(RECORDINGS) || path.equals(SAMPLES) ||
                         path.startsWith(RECORDINGS + "/")) {
                     if (!authorized(headers)) respond(out, "401 Unauthorized", "Pair with NOUT.", "text/plain");

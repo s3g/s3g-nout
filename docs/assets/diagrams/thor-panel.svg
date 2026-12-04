@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1194" viewBox="0 0 1200 1194" role="img" aria-labelledby="title desc">
+  <title id="title">s3g NOUT control layout on the AYN Thor</title>
+  <desc id="desc">An open Thor with numbered leaders to the upper and lower screens, left stick, D-pad, Select, A B X Y, right stick, and Start. A view of the hinge edge below shows the left and right rear button pairs.</desc>
+  <defs>
+    <style>
+      .shell{fill:#263337;stroke:#879b9d;stroke-width:2}
+      .glass{fill:#151e22;stroke:#73878a;stroke-width:2}
+      .key{fill:#202e32;stroke:#b5c8c7;stroke-width:1.7}
+      .plate{fill:#1b272a;stroke:#62777a;stroke-width:1.5}
+      .seam{fill:none;stroke:#62777a;stroke-width:1.3}
+      .leader{fill:none;stroke:#9eb5b5;stroke-width:1.5;stroke-linecap:square;stroke-linejoin:miter}
+      .call{fill:#b1f4da;stroke:#b1f4da}
+      .num{fill:#101719;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;text-anchor:middle;dominant-baseline:central}
+      .label{fill:#dae9e6;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;letter-spacing:.6px}
+      .glyph{fill:#edf5f3;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;text-anchor:middle;dominant-baseline:central}
+      .screen-text{fill:#c5d7d3;font-family:Menlo,Monaco,monospace;font-size:15px}
+      .tiny{fill:#9eb5b5;font-family:Menlo,Monaco,monospace;font-size:11px;text-anchor:middle}
+    </style>
+  </defs>
+
+  <rect width="1200" height="1194" fill="#101719"/>
+  <text x="55" y="55" class="label">AYN THOR · s3g NOUT CONTROL SURFACE</text>
+  <path d="M55 72H1145" class="leader"/>
+
+  <!-- Lid, lower chassis and hinge. The active displays retain their front-facing proportions. -->
+  <rect x="222" y="105" width="756" height="435" rx="20" class="shell"/>
+  <rect x="249" y="125" width="702" height="395" rx="4" class="glass"/>
+  <rect x="214" y="552" width="772" height="434" rx="24" class="shell"/>
+  <rect x="226" y="536" width="748" height="32" rx="13" class="plate"/>
+  <path d="M321 537V567M879 537V567" class="seam"/>
+  <rect x="407" y="585" width="386" height="336" rx="4" class="glass"/>
+
+  <!-- Simplified upper performance view. -->
+  <g fill="none" stroke-width="1.5">
+    <circle cx="443" cy="323" r="54" stroke="#8bd1c7"/>
+    <circle cx="443" cy="323" r="91" stroke="#e2a875"/>
+    <circle cx="443" cy="323" r="128" stroke="#bba8ec"/>
+    <circle cx="443" cy="323" r="164" stroke="#b0c589"/>
+    <path d="M737 210C826 187 913 249 922 320C929 386 881 443 803 448C723 455 661 401 660 328C656 275 685 224 737 210Z" fill="#274343" stroke="#879b9d"/>
+    <path d="M750 217L783 308L906 279M783 308L782 365L688 408M782 365L855 436" stroke="#638785"/>
+  </g>
+  <g fill="#b1f4da">
+    <rect x="478" y="279" width="14" height="14"/>
+    <rect x="364" y="359" width="12" height="12"/>
+    <rect x="556" y="283" width="12" height="12"/>
+    <rect x="317" y="209" width="12" height="12"/>
+  </g>
+  <circle cx="723" cy="298" r="5" fill="#8bd1c7"/>
+  <circle cx="835" cy="260" r="5" fill="#e2a875"/>
+  <circle cx="751" cy="387" r="5" fill="#bba8ec"/>
+  <circle cx="858" cy="372" r="5" fill="#b0c589"/>
+  <rect x="798" y="325" width="13" height="13" class="key"/>
+
+  <!-- Simplified lower panel. -->
+  <g fill="#27373b">
+    <path d="M425 602h81v30h-81zM515 602h81v30h-81zM605 602h81v30h-81zM695 602h80v30h-80z"/>
+    <path d="M425 641h62v29h-62zM497 641h61v29h-61zM568 641h63v29h-63zM641 641h61v29h-61zM712 641h63v29h-63z"/>
+  </g>
+  <g class="tiny">
+    <text x="465" y="622">LIBRARY</text><text x="555" y="622">PROJECTS</text>
+    <text x="645" y="622">CAPTURE</text><text x="735" y="622">PLAY</text>
+    <text x="456" y="661">DECK</text><text x="527" y="661">MIXER</text>
+    <text x="599" y="661">ENGINE</text><text x="671" y="661">FX</text><text x="743" y="661">CUES</text>
+  </g>
+  <path d="M425 695H775M425 741H775M425 787H775M425 833H775M425 879H775" class="seam"/>
+  <text x="425" y="724" class="screen-text">H1</text>
+  <text x="425" y="770" class="screen-text">H2</text>
+  <text x="425" y="816" class="screen-text">H3</text>
+  <text x="425" y="862" class="screen-text">H4</text>
+  <path d="M470 719H752M470 765H752M470 811H752M470 857H752" stroke="#92b7b4" stroke-width="2"/>
+  <path d="M670 712V726M631 758V772M700 804V818M650 850V864" stroke="#b1f4da" stroke-width="3"/>
+
+  <!-- Physical controls, player-facing. -->
+  <circle cx="357" cy="608" r="13" class="key"/>
+  <circle cx="843" cy="608" r="13" class="key"/>
+  <circle cx="309" cy="705" r="47" class="plate"/>
+  <circle cx="309" cy="705" r="35" class="key"/>
+  <circle cx="309" cy="705" r="23" class="seam"/>
+  <circle cx="891" cy="836" r="47" class="plate"/>
+  <circle cx="891" cy="836" r="35" class="key"/>
+  <circle cx="891" cy="836" r="23" class="seam"/>
+  <circle cx="309" cy="835" r="48" class="plate"/>
+  <path d="M294 793h30v27h27v30h-27v27h-30v-27h-27v-30h27z" class="key"/>
+  <path d="M294 820L309 835L324 820M294 850L309 835L324 850" class="seam"/>
+  <g>
+    <circle cx="890" cy="663" r="19" class="key"/>
+    <circle cx="847" cy="707" r="19" class="key"/>
+    <circle cx="933" cy="707" r="19" class="key"/>
+    <circle cx="890" cy="751" r="19" class="key"/>
+    <text x="890" y="663" class="glyph">X</text><text x="847" y="707" class="glyph">Y</text>
+    <text x="933" y="707" class="glyph">A</text><text x="890" y="751" class="glyph">B</text>
+  </g>
+  <circle cx="356" cy="937" r="12" class="plate"/>
+  <circle cx="844" cy="937" r="12" class="plate"/>
+  <path d="M352 937l4-4 4 4v4h-8zM848 934h-5l-3 3 3 3" class="seam"/>
+  <rect x="269" y="935" width="53" height="4" rx="2" class="plate"/>
+  <rect x="878" y="935" width="53" height="4" rx="2" class="plate"/>
+  <rect x="575" y="946" width="50" height="17" rx="4" class="plate"/>
+  <text x="600" y="959" class="tiny">AYN</text>
+
+  <!-- The rear controls are shown from the player's side of the hinge. -->
+  <text x="215" y="1031" class="label">REAR SHOULDER BUTTONS · PLAYER VIEW</text>
+  <rect x="214" y="1054" width="772" height="75" rx="16" class="shell"/>
+  <path d="M373 1055V1128M827 1055V1128" class="seam"/>
+  <rect x="231" y="1062" width="128" height="26" rx="6" class="key"/>
+  <rect x="231" y="1093" width="128" height="26" rx="6" class="key"/>
+  <rect x="841" y="1062" width="128" height="26" rx="6" class="key"/>
+  <rect x="841" y="1093" width="128" height="26" rx="6" class="key"/>
+  <text x="295" y="1075" class="glyph">L2</text><text x="295" y="1106" class="glyph">L1</text>
+  <text x="905" y="1075" class="glyph">R2</text><text x="905" y="1106" class="glyph">R1</text>
+
+  <g>
+    <path d="M249 248H132M793 780H811V897H1068M262 705H132M261 835H132M344 608H132M952 707H1068M938 836H1068M856 608H1068M231 1075H178V1106H231M178 1091H132M969 1075H1022V1106H969M1022 1091H1068" class="leader"/>
+    <circle cx="115" cy="248" r="17" class="call"/><text x="115" y="248" class="num">1</text>
+    <circle cx="1085" cy="897" r="17" class="call"/><text x="1085" y="897" class="num">2</text>
+    <circle cx="115" cy="705" r="17" class="call"/><text x="115" y="705" class="num">3</text>
+    <circle cx="115" cy="835" r="17" class="call"/><text x="115" y="835" class="num">4</text>
+    <circle cx="115" cy="608" r="17" class="call"/><text x="115" y="608" class="num">5</text>
+    <circle cx="1085" cy="707" r="17" class="call"/><text x="1085" y="707" class="num">6</text>
+    <circle cx="1085" cy="836" r="17" class="call"/><text x="1085" y="836" class="num">7</text>
+    <circle cx="1085" cy="608" r="17" class="call"/><text x="1085" y="608" class="num">8</text>
+    <circle cx="115" cy="1091" r="17" class="call"/><text x="115" y="1091" class="num">9</text>
+    <circle cx="1085" cy="1091" r="17" class="call"/><text x="1085" y="1091" class="num">10</text>
+  </g>
+</svg>

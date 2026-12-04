@@ -141,11 +141,13 @@ final class NoutPanels extends LinearLayout {
         engines.addView(choices, choiceParams);
         inspector = new NoutInspector(owner, this);
         engines.addView(inspector, new LayoutParams(-1, owner.dp(thor ? 128 : 104)));
+        pulseWindow = engineChoice("Pulsar window", NoutPulsar.WINDOWS, value -> pulsarControls().window = value);
         LinearLayout engineControls = engines, engineMore = engines;
         if (thor) {
             LinearLayout engineActions = owner.row();
             grainWindow = engineChoice("Grain window", NoutPulsar.WINDOWS, value -> selectedSettings().grainWindow = value);
             owner.distribute(engineActions, grainWindow.button);
+            owner.distribute(engineActions, pulseWindow.button);
             Button editEngine = owner.button("Edit Engine", this::showEngineSettings);
             owner.distribute(engineActions, editEngine);
             LayoutParams editPosition = new LayoutParams(-1, -2);
@@ -300,7 +302,6 @@ final class NoutPanels extends LinearLayout {
         pulseReverse = new Control(faderColumn(sources), "Reverse", "Pulsar reverse chance", 0, 100, value -> value + "%",
                 value -> { pulsarControls().reverse = value; updateEngine(); });
         LinearLayout options = owner.row();
-        pulseWindow = engineChoice("Pulsar window", NoutPulsar.WINDOWS, value -> pulsarControls().window = value);
         pulseBurst = engineChoice("Pulsar burst", NoutPulsar.BURSTS, value -> pulsarControls().burst = value);
         pulseHold = owner.button("Source hold", () -> {
             NoutPulsar.Controls config = pulsarControls();
@@ -309,7 +310,7 @@ final class NoutPanels extends LinearLayout {
             updateEngine();
             refresh();
         });
-        owner.distribute(options, pulseWindow.button);
+        if (!thor) owner.distribute(options, pulseWindow.button);
         owner.distribute(options, pulseBurst.button);
         owner.distribute(options, pulseHold);
         pulsarPage.addView(options);
@@ -964,6 +965,7 @@ final class NoutPanels extends LinearLayout {
         if (grainWindow != null) {
             grainWindow.set(config.grainWindow);
             grainWindow.button.setVisibility(config.mode == NoutPlayback.Mode.GRAINS ? VISIBLE : GONE);
+            pulseWindow.button.setVisibility(config.mode == NoutPlayback.Mode.PULSAR ? VISIBLE : GONE);
         }
         wavesPage.setVisibility(config.mode == NoutPlayback.Mode.WAVESETS ? View.VISIBLE : View.GONE);
         waveGroup.set(config.waveGroup);

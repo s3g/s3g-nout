@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <title>s3g NOUT</title>
+  <rect width="108" height="108" rx="20" fill="#101719"/>
+  <g transform="translate(54 54) scale(1.24) translate(-54 -54)">
+    <g fill="none" stroke-width="2.5">
+      <circle cx="54" cy="54" r="12" stroke="#b1f4da"/>
+      <circle cx="54" cy="54" r="19" stroke="#e2a875"/>
+      <circle cx="54" cy="54" r="26" stroke="#bba8ec"/>
+      <circle cx="54" cy="54" r="33" stroke="#b0c589"/>
+    </g>
+    <path fill="#b1f4da" d="M59.5 42.5h6v6h-6z"/>
+    <path fill="#e2a875" d="M35 41h6v6h-6z"/>
+    <path fill="#bba8ec" d="M29 65h6v6h-6z"/>
+    <path fill="#b0c589" d="M74.5 74.5h6v6h-6z"/>
+  </g>
+</svg>
