@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "nout_dsp.h"
+#include "nout_loop.h"
 #include "nout_pulsar.h"
 
 namespace nout {
@@ -93,6 +94,10 @@ PersistentEngine::PersistentEngine(int32_t outputRate) noexcept
         for (int shape = 1; shape < kGrainWindows; ++shape) {
             grainWindow_[shape][i] = readers::Pulsar::windowEnvelope(i / 512.0f, shape);
         }
+    }
+    for (int shape = 0; shape < kGrainWindows; ++shape) {
+        for (const float sample : grainWindow_[shape]) grainWindowEnergy_[shape] += sample * sample;
+        grainWindowEnergy_[shape] /= static_cast<float>(grainWindow_[shape].size());
     }
     for (int32_t head = 0; head < kNativeHeadCount; ++head) {
         heads_[head].radius = static_cast<float>(head);
@@ -503,97 +508,30 @@ void PersistentEngine::updateScrub(Head& head, bool active) noexcept {
     }
 }
 
-float PersistentEngine::sampleAt(const ImmutableSample& sample, int32_t frame,
-                                 int32_t channel, bool wrapEdge) noexcept {
-    if (frame < 0) frame = wrapEdge ? frame + sample.frames : 0;
-    if (frame >= sample.frames) frame = wrapEdge ? frame - sample.frames : sample.frames - 1;
-    return sample.pcm[static_cast<std::size_t>(frame) * sample.channels + channel];
-}
-
-float PersistentEngine::cubicSample(const ImmutableSample& sample, double position,
-                                    int32_t channel, bool wrapEdge) noexcept {
-    const int32_t frame = static_cast<int32_t>(position);
-    const float fraction = static_cast<float>(position - frame);
-    const float a = sampleAt(sample, frame - 1, channel, wrapEdge);
-    const float b = sampleAt(sample, frame, channel, wrapEdge);
-    const float c = sampleAt(sample, frame + 1, channel, wrapEdge);
-    const float d = sampleAt(sample, frame + 2, channel, wrapEdge);
-    const float slope = 0.5f * (c - a);
-    const float curve = a - 2.5f * b + 2.0f * c - 0.5f * d;
-    const float cubic = 0.5f * (d - a) + 1.5f * (b - c);
-    const float value = ((cubic * fraction + curve) * fraction + slope) * fraction + b;
-    return std::max(-32768.0f, std::min(32767.0f, value));
-}
-
 void PersistentEngine::readScrubRing(Head& head, int32_t ring, float gain,
                                      float& mixLeft, float& mixRight) const noexcept {
     const ImmutableSample* sample = samples_[ring];
     if (sample == nullptr || gain < 0.00001f) return;
     gain *= sourceAtFrame_[ring];
-    const float join = joinAtFrame_[ring];
-    const double span = static_cast<double>(sample->frames) - join;
-    const double position = join + head.scrubPhase * span;
-    const bool wrapEdge = join == 0.0f;
-    float left = cubicSample(*sample, position, 0, wrapEdge);
-    float right = sample->channels == 1 ? left
-            : cubicSample(*sample, position, 1, wrapEdge);
-    if (join > 0.0f && position >= span) {
-        const double prefix = position - span;
-        const float nextLeft = cubicSample(*sample, prefix, 0, false);
-        const float nextRight = sample->channels == 1 ? nextLeft
-                : cubicSample(*sample, prefix, 1, false);
-        const float t = static_cast<float>(prefix / join);
-        const float blend = t * t * (3.0f - 2.0f * t);
-        left += (nextLeft - left) * blend;
-        right += (nextRight - right) * blend;
-        gain *= 1.0f - seamDuckAtFrame_ * (4.0f * t * (1.0f - t));
-    }
-    const float ratio = std::abs(head.scrubVelocity) * sample->frames / sample->rate;
-    const float filter = ratio <= 1.0f ? 1.0f : std::min(1.0f, 1.8f / ratio);
-    head.scrubFilterLeft[ring] += (left - head.scrubFilterLeft[ring]) * filter;
-    head.scrubFilterRight[ring] += (right - head.scrubFilterRight[ring]) * filter;
+    auto& left = head.scrubFilterLeft[ring];
+    auto& right = head.scrubFilterRight[ring];
+    readers::filterScrubPcm(*sample, head.scrubPhase, head.scrubVelocity,
+                           joinAtFrame_[ring], seamDuckAtFrame_, gain, left, right);
     constexpr float normalize = 1.0f / 32768.0f;
-    mixLeft += head.scrubFilterLeft[ring] * normalize * gain * head.panLeft;
-    mixRight += head.scrubFilterRight[ring] * normalize * gain * head.panRight;
+    mixLeft += left * normalize * gain * head.panLeft;
+    mixRight += right * normalize * gain * head.panRight;
 }
 
-void PersistentEngine::readRing(int32_t ring, double phase, float gain,
+[[gnu::always_inline]] inline void PersistentEngine::readRing(int32_t ring, double phase, float gain,
                                 float left, float right, float& mixLeft,
                                 float& mixRight) const noexcept {
     if (gain < 0.00001f || samples_[ring] == nullptr) return;
-    const auto& sample = *samples_[ring];
+    const auto pcm = readers::readLoopPcm(*samples_[ring], phase, joinAtFrame_[ring], seamDuckAtFrame_);
     gain *= sourceAtFrame_[ring];
-    const float join = joinAtFrame_[ring];
-    const double span = static_cast<double>(sample.frames) - join;
-    const double position = join + phase * span;
-    const int32_t frame = std::min(sample.frames - 1, static_cast<int32_t>(position));
-    const int32_t next = frame + 1 < sample.frames ? frame + 1
-            : join == 0.0f ? 0 : frame;
-    const float fraction = static_cast<float>(position - frame);
-    const std::size_t a = static_cast<std::size_t>(frame) * sample.channels;
-    const std::size_t b = static_cast<std::size_t>(next) * sample.channels;
-    float sampleLeft = sample.pcm[a] + (sample.pcm[b] - sample.pcm[a]) * fraction;
-    float sampleRight = sample.channels == 1 ? sampleLeft
-            : sample.pcm[a + 1] + (sample.pcm[b + 1] - sample.pcm[a + 1]) * fraction;
-    const float normalize = 1.0f / 32768.0f;
-    if (join > 0.0f && position >= span) {
-        const double prefix = position - span;
-        const int32_t prefixFrame = static_cast<int32_t>(prefix);
-        const float prefixFraction = static_cast<float>(prefix - prefixFrame);
-        const std::size_t c = static_cast<std::size_t>(prefixFrame) * sample.channels;
-        const std::size_t d = c + sample.channels;
-        const float nextLeft = sample.pcm[c]
-                + (sample.pcm[d] - sample.pcm[c]) * prefixFraction;
-        const float nextRight = sample.channels == 1 ? nextLeft : sample.pcm[c + 1]
-                + (sample.pcm[d + 1] - sample.pcm[c + 1]) * prefixFraction;
-        const float t = static_cast<float>((position - span) / join);
-        const float blend = t * t * (3.0f - 2.0f * t);
-        sampleLeft += (nextLeft - sampleLeft) * blend;
-        sampleRight += (nextRight - sampleRight) * blend;
-        gain *= 1.0f - seamDuckAtFrame_ * (4.0f * t * (1.0f - t));
-    }
-    mixLeft += sampleLeft * normalize * gain * left;
-    mixRight += sampleRight * normalize * gain * right;
+    gain *= pcm.attenuation;
+    constexpr float normalize = 1.0f / 32768.0f;
+    mixLeft += pcm.left * normalize * gain * left;
+    mixRight += pcm.right * normalize * gain * right;
 }
 
 void PersistentEngine::renderLoop(Head& head, const std::array<double, kNativeRingCount>& phase,
@@ -716,12 +654,22 @@ void PersistentEngine::render(float* output, int32_t frameCount, bool transport,
     struct GrainPlan { int32_t length, interval; float gain; };
     std::array<GrainPlan, kNativeHeadCount> plans{};
     for (int32_t index = 0; index < kNativeHeadCount; ++index) {
-        const auto& settings = heads_[index].grains;
+        const auto& head = heads_[index];
+        const auto& settings = head.grains;
         const int32_t size = std::max(1, settings.size);
         const int32_t density = std::max(4, std::min(settings.density, grainLimit / size));
         const int32_t length = std::max(1, outputRate_ * size / 1000);
         const int32_t interval = std::max(1, outputRate_ / density);
-        plans[index] = {length, interval, std::min(1.0f, 2.0f * interval / length)};
+        const float base = std::min(1.0f, 2.0f * interval / length);
+        float gain = base;
+        if (head.mode == kGrainsMode || head.targetMode == kGrainsMode) {
+            const float overlap = length / static_cast<float>(interval);
+            const float rms = base * std::sqrt(overlap * grainWindowEnergy_[settings.window]);
+            // Match NoutPlayback.grainGain's +10 dB makeup and +3 dB single-grain ceilings.
+            const float boost = std::clamp(1.0f / rms, 1.0f, 3.1622777f);
+            gain = std::min(1.41421356f, base * boost);
+        }
+        plans[index] = {length, interval, gain};
     }
     bool anySolo = false;
     for (const Head& head : heads_) anySolo |= head.solo;

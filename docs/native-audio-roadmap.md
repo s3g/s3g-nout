@@ -1,9 +1,10 @@
 # NOUT native audio roadmap
 
-The AYN Thor build is the primary NOUT instrument. The Java engine remains the
-reference implementation while the real-time path moves to C++17, NEON, and
-Oboe/AAudio. Standard NOUT remains the frozen-compatible Legacy path for older
-Android tablets.
+The AYN Thor build uses C++ for the main playback readers, FX Zones, the
+stereo effects bus, and output limiting. AudioTrack is the playback backend.
+The native Oboe/AAudio path remains available for internal comparisons. Java
+supplies transport and gesture state and keeps the reference and fallback
+paths. The experimental tablet build uses the Java engine.
 
 ## Non-negotiable compatibility
 
@@ -17,19 +18,19 @@ Android tablets.
 - Retain a scalar C++ implementation beside NEON kernels for testing and future
   non-ARM targets.
 
-## Migration sequence
+## Current scope
 
-1. **Complete:** vendor Oboe 1.11.0 and add a reproducible Android NDK r30/CMake build.
-2. **Complete:** define a bounded single-producer command queue and immutable sample handles
-   across JNI. Commands carry plain data; the callback owns all mutable DSP.
-3. **In progress:** port output gain, metering, limiting, mixer routing, Loop, and Grains first.
-   Keep the Java engine selectable until native output passes reference tests.
-4. Port Wavesets, Formant, and Pulsar, followed by Layers, Delay Field, and
-   Reverb. Port one engine at a time and compare rendered fixtures.
-5. Add NEON kernels for grain interpolation/mixing, history reads, Delay Field,
-   spectral processing, and reverb matrices. Optimize only after scalar parity.
-6. Switch Thor to Oboe's low-latency AAudio callback with route-change recovery.
-   Legacy continues to use the current Java `AudioTrack` backend.
+- The bounded command queue and immutable samples support the native Loop and
+  Grains renderer. Wavesets, Formant, and Pulsar also read audio in C++.
+- The Thor bus handles FX Zones, Delay Field, Room, Plate, sends, gain,
+  metering, and limiting in C++.
+- The native normal Loop reader now handles Pitch Lock and Fit Rings, including
+  the time alignment search, overlap, and loop seam.
+- The live tape reader and its crossfade back to normal playback run in C++.
+  Java supplies the gesture and motion clocks, along with reference and fallback
+  blocks.
+- The eight Control LFOs use the audio worker's rendered-sample clock. The
+  renderers apply the mixer, rate and FX send smoothing as audio is read.
 
 ## Reference and acceptance tests
 
@@ -316,3 +317,67 @@ completion: a joystick take continues until Stop rec is tapped, while a touch
 take closes when its finger lifts. Finishing either path enables and publishes
 the captured loop immediately. The Legacy tablet build keeps its arm-then-touch
 workflow, and L2 retains its shorter hold-to-record shortcut.
+
+## Native Pitch Lock and Fit Rings 0.9.23
+
+The Thor audio worker batches position, gain, and rate data for Loop heads
+with Pitch Lock or Fit Rings enabled. C++ performs the two-read alignment
+search and overlap, including reverse playback, blended rings, and cue
+crossfades. The reader reuses the native loop seam interpolator and keeps
+independent state for each head and ring.
+
+The 480-block fixture matched Java sample for sample on the Thor. The
+four-head wet scene measured 0.288 ms p99 at the tested sample rates.
+The live checks reached AudioTrack and Oboe without reported underruns or
+missed render deadlines.
+
+
+## Native tape and audio-clock modulation 0.9.26
+
+The production tape reader uses native Hermite interpolation, seam blending
+and the velocity-dependent filter for touch, joystick and recorded motion.
+The same C++ block mixes the tape and normal Loop reads during handoff.
+The Java fallback retains the filter state and remains available if the
+native samples are out of sync. On the Thor, the 480-block Loop fixture
+matched the Java reference sample for sample, including paused reversal,
+release, cue jumps and a sample-rate reopen.
+
+LFO phase follows output frames at the active sample rate. Level, pan and
+playback rate use fractional targets and their existing per-sample slews.
+Engine controls and send targets update at block boundaries. The controls
+page reads the applied values separately from the saved faders.
+
+A CPU sample on the Thor put 34% of the test workload in Loop PCM reads and
+33% in the surrounding Grains render. The stereo interpolation fast path now
+uses NEON for adjacent frames. Mono and seam reads retain the scalar path.
+The awake Thor's 900-block run with four dense Grains heads, FX Zones,
+Delay Field, Plate and all eight LFOs measured 0.781 ms p99 via AudioTrack
+and 0.801 ms via Oboe at 48 kHz. Both runs recorded zero underruns and zero
+missed render deadlines. The shell benchmark with the display asleep
+exceeded the deadline, so run the on-device profile with the display awake
+when measuring normal foreground performance.
+
+Use `scripts/test-dsp-stress-android.sh com.s3g.nout.thor --profile` for the
+isolated timing run. It reports the dry-read and effects stages and captures
+a baseline with modulation off.
+
+
+## Audiohub output and joystick response 0.9.28
+
+The Thor can request a 96 kHz fast AudioTrack for the Audiohub 2x4. The stereo
+mix goes to the first two channels of the quad USB stream. When the Audiohub
+route is unavailable, the selected 96 kHz setting falls back to stereo at
+48 kHz. WAV and video audio stay at 48 kHz with low-pass filtering before
+96 kHz audio is downsampled.
+
+The left stick sends changes in scrub velocity on input dispatch. The display
+frame still integrates ring and FX Zone movement between events. The audio
+engine retains the existing tape acceleration, braking, and release.
+
+The paired test alternated both controller paths on the same 96 kHz Audiohub
+stream. Sixteen synthetic stick events per path measured a median of 85.5 ms
+before the change and 56.3 ms after it at the line outputs. The new path
+rendered its first detectable change in 8.0 ms. Four underruns occurred during
+the preceding cue test, and the count stayed steady through the stick trials.
+The separate 10-minute workload had zero sustained underruns. Four dense
+Grains heads can still exceed the 2.67 ms render deadline at 96 kHz.

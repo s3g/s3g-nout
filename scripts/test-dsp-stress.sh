@@ -35,6 +35,7 @@ javac --release 17 -encoding UTF-8 -d "$STAGING" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerTone.java" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerEffects.java" \
     "$APP_DIR/src/com/s3g/nout/NoutEffects.java" \
+    "$APP_DIR/src/com/s3g/nout/NoutRenderProfile.java" \
     "$APP_DIR/src/com/s3g/nout/NoutEngine.java" \
     "$APP_DIR/src/com/s3g/nout/NoutDspStress.java"
 

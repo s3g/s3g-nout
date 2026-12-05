@@ -7,6 +7,7 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Process;
 import android.util.Log;
 
@@ -23,9 +24,33 @@ final class NoutAudio {
         OutputDisconnected() { super("Audio output disconnected"); }
     }
     static final int MIC_SECONDS = 30;
+    private static final int AUDIOHUB_FAST_FRAMES = 1920;
+    private static final int AUDIOHUB_STARTUP_FRAMES = 2880;
+    private static final int AUDIOHUB_DENSE_FRAMES = 2400;
+    private static final int AUDIOHUB_MAX_FRAMES = 3840;
+    private static final long AUDIOHUB_WARM_NS = 1_250_000_000L;
+
+    private static final class OutputRequest {
+        final int rate;
+        final AudioDeviceInfo audiohub;
+
+        OutputRequest(int rate, AudioDeviceInfo audiohub) {
+            this.rate = rate;
+            this.audiohub = audiohub;
+        }
+    }
+
+    private volatile OutputRequest outputRequest = new OutputRequest(0, null);
+    volatile String outputDeviceName = "";
+    volatile boolean outputRateFallback;
     final NoutEngine engine;
     final NoutPerformance performance;
     private final NoutNative.Session nativeSession;
+    private final NoutLfo lfo;
+    private NoutRenderProfile profile;
+    private final HeadControls[] controls = new HeadControls[NoutEngine.COUNT];
+    private final int[] delaySends = new int[NoutEngine.COUNT], reverbSends = new int[NoutEngine.COUNT];
+    private NoutEffects.Settings baseEffects = new NoutEffects.Settings();
     private final Thread thread;
     private final NoutTransportFade transportFade = new NoutTransportFade();
     private final ConcurrentLinkedQueue<Runnable> commands = new ConcurrentLinkedQueue<>();
@@ -47,12 +72,29 @@ final class NoutAudio {
     private int renderWindowBlocks;
     private int drainFrames, startupSilenceFrames, tailFadePosition;
 
+    private static final class HeadControls {
+        float rate, liveRate, liveLevel, livePan;
+        int level, pan, zone = 100, liveZone = -1;
+        boolean mute, solo;
+        NoutPlayback.Settings playback, livePlayback;
+
+        HeadControls(int head, NoutEngine.Head state) {
+            rate = liveRate = state.rate;
+            level = NoutEngine.defaultHeadDb(head);
+            liveLevel = level;
+            playback = state.settings;
+            livePlayback = new NoutPlayback.Settings(playback);
+        }
+    }
+
     NoutAudio(NoutWave.Sample[] samples) { this(samples, NoutPerformance.STANDARD); }
 
     NoutAudio(NoutWave.Sample[] samples, NoutPerformance performance) {
         this.performance = performance;
         nativeSession = performance.high ? NoutNative.openSession(samples) : null;
         engine = new NoutEngine(samples, performance, nativeSession);
+        lfo = performance.high ? new NoutLfo() : null;
+        for (int head = 0; head < controls.length; head++) controls[head] = new HeadControls(head, engine.heads[head]);
         if (nativeSession != null) {
             nativeSession.setOutputGain(amplitude(NoutEngine.OUTPUT_DEFAULT_DB));
             for (int head = 0; head < NoutEngine.COUNT; head++) {
@@ -67,7 +109,7 @@ final class NoutAudio {
         thread.start();
     }
 
-    private static float amplitude(int db) { return (float) Math.pow(10, db / 20.0); }
+    private static float amplitude(float db) { return (float) Math.pow(10, db / 20.0); }
 
     void command(Runnable command) {
         commands.add(command);
@@ -106,36 +148,169 @@ final class NoutAudio {
         });
     }
 
+    void profile(NoutRenderProfile next) { command(() -> profile = next); }
+
+    void installLfos(NoutLfo.Route[] routes) {
+        command(() -> {
+            lfo.install(routes);
+            applyLfos(0);
+        });
+    }
+
+    void enableLfos(boolean enabled) {
+        command(() -> {
+            lfo.enable(enabled);
+            applyLfos(0);
+        });
+    }
+
+    void setLfo(int slot, NoutLfo.Route route) {
+        command(() -> {
+            lfo.configure(slot, route);
+            applyLfos(0);
+        });
+    }
+
+    float liveControl(int head, NoutControlTarget target, float base) {
+        return lfo == null ? base : lfo.display(head, target, base);
+    }
+
+    private float modulated(int head, NoutControlTarget target, float base) {
+        return lfo == null ? base : lfo.value(head, target, base);
+    }
+
+    private float publish(int head, NoutControlTarget target, float value) {
+        if (lfo != null) lfo.publish(head, target, value);
+        return value;
+    }
+
+    private int modulatedInt(int head, NoutControlTarget target, int base) {
+        return (int) publish(head, target, Math.round(modulated(head, target, base)));
+    }
+
+    private boolean applyLfos(int frames) {
+        if (lfo == null || !lfo.advance(frames, Math.max(8_000, outputRate))) return false;
+        for (int head = 0; head < controls.length; head++) {
+            applyRate(head, false);
+            applyMixer(head, false);
+            applyPlayback(head, false);
+            applyZone(head);
+        }
+        updateSendValues();
+        engine.setEffectSends(delaySends, reverbSends);
+        return true;
+    }
+
     void setRate(int head, float rate) {
         command(() -> {
-            engine.setRate(head, rate);
-            if (nativeSession != null) nativeSession.setRate(head, rate);
+            controls[head].rate = rate;
+            applyRate(head, true);
         });
+    }
+
+    private void applyRate(int head, boolean manual) {
+        HeadControls control = controls[head];
+        NoutControlTarget target = NoutControlTarget.RATE;
+        float rate = publish(head, target, modulated(head, target, control.rate * 40f)) / 40f;
+        if (!manual && control.liveRate == rate) return;
+        control.liveRate = rate;
+        engine.setRate(head, rate);
+        if (nativeSession != null) nativeSession.setRate(head, rate, manual);
     }
 
     void setMixer(int head, int db, int pan, boolean mute, boolean solo) {
         command(() -> {
-            engine.setMixer(head, db, pan, mute, solo);
-            if (nativeSession != null) nativeSession.setMixer(head,
-                    amplitude(Math.max(NoutEngine.HEAD_MIN_DB, Math.min(NoutEngine.HEAD_MAX_DB, db))),
-                    Math.max(-100, Math.min(100, pan)) * .01f, mute, solo);
+            HeadControls control = controls[head];
+            control.level = db;
+            control.pan = pan;
+            control.mute = mute;
+            control.solo = solo;
+            applyMixer(head, true);
         });
+    }
+
+    private void applyMixer(int head, boolean manual) {
+        HeadControls control = controls[head];
+        NoutControlTarget levelTarget = NoutControlTarget.LEVEL, panTarget = NoutControlTarget.PAN;
+        float level = publish(head, levelTarget, modulated(head, levelTarget, control.level));
+        float pan = publish(head, panTarget, modulated(head, panTarget, control.pan));
+        if (!manual && control.liveLevel == level && control.livePan == pan) return;
+        control.liveLevel = level;
+        control.livePan = pan;
+        engine.setMixer(head, level, pan, control.mute, control.solo);
+        if (nativeSession != null) nativeSession.setMixer(head,
+                amplitude(Math.max(NoutEngine.HEAD_MIN_DB, Math.min(NoutEngine.HEAD_MAX_DB, level))),
+                Math.max(-100, Math.min(100, pan)) / 100f, control.mute, control.solo, manual);
     }
 
     void setPlayback(int head, NoutPlayback.Settings settings) {
         command(() -> {
-            engine.setPlayback(head, settings);
-            if (nativeSession != null) nativeSession.setMode(head, settings);
+            HeadControls control = controls[head];
+            control.playback = settings;
+            control.livePlayback = new NoutPlayback.Settings(settings);
+            applyPlayback(head, true);
         });
+    }
+
+    private void applyPlayback(int head, boolean manual) {
+        HeadControls control = controls[head];
+        NoutPlayback.Settings settings = control.livePlayback;
+        boolean changed = false;
+        for (NoutControlTarget target : NoutControlTarget.ALL) {
+            if (target.set == null) continue;
+            int live = modulatedInt(head, target, target.get.applyAsInt(control.playback));
+            if (live == target.get.applyAsInt(settings)) continue;
+            target.set.accept(settings, live);
+            changed = true;
+        }
+        if (!manual && !changed) return;
+        engine.setPlayback(head, settings);
+        if (nativeSession != null) {
+            if (manual) nativeSession.setMode(head, settings);
+            else nativeSession.modulateGrains(head, settings);
+        }
+    }
+
+    void setZoneSend(int head, int value) {
+        command(() -> {
+            controls[head].zone = value;
+            applyZone(head);
+        });
+    }
+
+    private void applyZone(int head) {
+        HeadControls control = controls[head];
+        int amount = modulatedInt(head, NoutControlTarget.ZONE_SEND, control.zone);
+        if (control.liveZone == amount) return;
+        control.liveZone = amount;
+        engine.layers().setAmount(head, amount * .01f);
+    }
+
+    void setEffects(NoutEffects.Settings settings) {
+        command(() -> {
+            baseEffects = settings;
+            updateSendValues();
+            NoutEffects.Settings effective = new NoutEffects.Settings(settings);
+            System.arraycopy(delaySends, 0, effective.delay, 0, controls.length);
+            System.arraycopy(reverbSends, 0, effective.reverb, 0, controls.length);
+            engine.setEffects(effective);
+        });
+    }
+
+    private void updateSendValues() {
+        for (int head = 0; head < controls.length; head++) {
+            delaySends[head] = modulatedInt(head, NoutControlTarget.DELAY_SEND, baseEffects.delay[head]);
+            reverbSends[head] = modulatedInt(head, NoutControlTarget.REVERB_SEND, baseEffects.reverb[head]);
+        }
     }
 
     void resetPosition(int head, float radius, float phase, float rate) {
         command(() -> {
-            engine.resetPosition(head, radius, phase, rate);
-            if (nativeSession != null) {
-                nativeSession.setPosition(head, radius, phase);
-                nativeSession.setRate(head, rate);
-            }
+            controls[head].rate = rate;
+            applyRate(head, true);
+            float live = controls[head].liveRate;
+            engine.resetPosition(head, radius, phase, live);
+            if (nativeSession != null) nativeSession.setPosition(head, radius, phase);
         });
     }
 
@@ -160,7 +335,7 @@ final class NoutAudio {
             engine.updateSample(ring, sample);
             engine.matchSource(ring, matched);
             if (nativeSession != null) {
-                nativeSession.installSample(ring, prepared);
+                nativeSession.installSample(ring, prepared, sample);
                 nativeSession.setSourceGain(ring, matched ? sample.matchedGain() : 1f);
             }
         });
@@ -184,6 +359,10 @@ final class NoutAudio {
     boolean hasRenderedNativeReader(int sink, NoutPlayback.Mode mode) {
         return nativeSession != null && nativeSession.hasRenderedReader(sink, mode);
     }
+    boolean hasRenderedNativeScrub(int sink) {
+        return nativeSession != null && nativeSession.hasRenderedScrub(sink);
+    }
+    long nativeGrainBlocks() { return nativeSession == null ? 0 : nativeSession.nativeGrainBlocks(); }
     boolean canUseOboe() { return nativeSession != null; }
     boolean oboeRequested() { return oboeRequested; }
     void toggleOboe() {
@@ -191,6 +370,32 @@ final class NoutAudio {
         oboeRequested = !oboeRequested;
         idleOpenFailed = false;
         LockSupport.unpark(thread);
+    }
+
+    void configureOutput(int rate, AudioDeviceInfo audiohub) {
+        if (rate == 0) audiohub = null;
+        OutputRequest current = outputRequest;
+        if (current.rate == rate && deviceId(current.audiohub) == deviceId(audiohub)) return;
+        outputRequest = new OutputRequest(rate, audiohub);
+        idleOpenFailed = false;
+        LockSupport.unpark(thread);
+    }
+
+    private static int deviceId(AudioDeviceInfo device) {
+        return device == null ? -1 : device.getId();
+    }
+
+    static AudioDeviceInfo findFastAudiohub(AudioManager manager) {
+        for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int type = device.getType();
+            if ((type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET)
+                    && device.getProductName().toString().contains("Audiohub 2x4")
+                    && Arrays.stream(device.getSampleRates()).anyMatch(rate -> rate == 96_000)
+                    && Arrays.stream(device.getChannelCounts()).anyMatch(count -> count == 4)) {
+                return device;
+            }
+        }
+        return null;
     }
 
     void keepOutputOpen(boolean enabled) {
@@ -259,6 +464,7 @@ final class NoutAudio {
     private void run() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         short[] buffer = new short[NoutEngine.BLOCK * 2];
+        short[] quadBuffer = performance.high ? new short[NoutEngine.BLOCK * 4] : null;
         boolean mayReopen = true;
         while (!closed) {
             drainCommands();
@@ -283,32 +489,49 @@ final class NoutAudio {
                 continue;
             }
             AudioTrack track = null;
+            OutputRequest request = outputRequest;
             try {
-                outputRate = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC);
-                if (outputRate < 8_000) outputRate = 48_000;
-                int compactFrames = compactBuffer(outputRate);
-                int capacity = Math.max(compactFrames, outputRate / 4);
-                track = openTrack(outputRate, capacity);
+                int nativeRate = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC);
+                if (nativeRate < 8_000) nativeRate = 48_000;
+                if (request.rate == 96_000 && request.audiohub != null) {
+                    track = openFastAudiohub(request.audiohub);
+                }
+                boolean quad = track != null;
+                outputRateFallback = request.rate == 96_000 && !quad;
+                int rate = quad ? 96_000 : request.rate == 0 ? nativeRate : 48_000;
+                int compactFrames = quad ? AUDIOHUB_FAST_FRAMES
+                        : request.audiohub != null ? 960 : compactBuffer(rate);
+                if (track == null) {
+                    track = openTrack(rate, Math.max(compactFrames, rate / 4),
+                            AudioFormat.CHANNEL_OUT_STEREO);
+                }
+                int capacity = track.getBufferCapacityInFrames();
+                short[] wire = quad ? quadBuffer : buffer;
                 engine.prepare(track.getSampleRate());
                 outputRate = track.getSampleRate();
                 if (nativeSession != null) nativeSession.prepare(outputRate, engine.heads);
                 prepareTransportFade();
                 resetRenderMeter();
-                int requested = engine.playbackBufferFrames(compactFrames, outputRate);
-                track.setBufferSizeInFrames(requested);
-                bufferFrames = track.getBufferSizeInFrames();
+                int requested = Math.min(capacity, quad ? AUDIOHUB_STARTUP_FRAMES
+                        : engine.playbackBufferFrames(compactFrames, outputRate));
+                setTrackBuffer(track, requested, quad);
+                boolean warmingAudiohub = quad && bufferFrames > AUDIOHUB_FAST_FRAMES;
                 fast = track.getPerformanceMode() == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY;
                 underruns = 0;
-                prime(track, buffer);
-                if (!outputNeeded(false)) continue;
+                outputDeviceName = "";
+                prime(track, wire);
+                if (!outputNeeded(false) || outputRequest != request) continue;
                 track.play();
+                long warmUntil = warmingAudiohub ? System.nanoTime() + AUDIOHUB_WARM_NS : 0;
                 outputStarts++;
                 int blocks = 0;
                 int routeId = -1;
-                while (outputNeeded(false)) {
+                boolean previousTransport = false;
+                while (outputNeeded(false) && outputRequest == request) {
                     drainCommands();
-                    int limit = Math.min(capacity, engine.playbackBufferLimit(compactFrames, outputRate));
-                    if (requested < limit) {
+                    int limit = quad ? capacity : Math.min(capacity,
+                            engine.playbackBufferLimit(compactFrames, outputRate));
+                    if (!quad && requested < limit) {
                         int next = engine.playbackBufferFrames(compactFrames, outputRate);
                         // Grow the live buffer for heavier scenes. Reopening transport can shrink it.
                         if (next > requested) {
@@ -319,12 +542,25 @@ final class NoutAudio {
                     }
                     boolean selected = !oboeRequested;
                     boolean transport = selected && playing;
+                    if (quad && !warmingAudiohub && transport && !previousTransport
+                            && requested < Math.min(capacity, AUDIOHUB_STARTUP_FRAMES)
+                            && engine.playbackBufferFrames(AUDIOHUB_FAST_FRAMES, outputRate) > AUDIOHUB_FAST_FRAMES) {
+                        int previous = bufferFrames;
+                        requested = Math.min(capacity, AUDIOHUB_STARTUP_FRAMES);
+                        setTrackBuffer(track, requested, true);
+                        primeAudiohubReserve(track, wire, bufferFrames - previous);
+                        warmUntil = System.nanoTime() + AUDIOHUB_WARM_NS;
+                        warmingAudiohub = bufferFrames > AUDIOHUB_DENSE_FRAMES;
+                        Log.i(AUDIO_LOG, "Audiohub dense-start reserve " + bufferFrames + " frames");
+                    }
+                    previousTransport = transport;
                     int touched = selected ? auditionMask : 0;
                     NoutTake take = transport || touched != 0 || hasAudioToSend() ? NoutTake.active : null;
                     renderBlock(buffer, transport, touched, NoutNative.AUDIO_TRACK, selected);
                     long takeStamp = take == null ? 0 : NoutTake.timeUs();
-                    for (int written = 0; written < buffer.length && !closed;) {
-                        int result = track.write(buffer, written, buffer.length - written, AudioTrack.WRITE_BLOCKING);
+                    if (quad) packStereoForAudiohub(buffer, quadBuffer);
+                    for (int written = 0; written < wire.length && !closed;) {
+                        int result = track.write(wire, written, wire.length - written, AudioTrack.WRITE_BLOCKING);
                         if (result == AudioTrack.ERROR_DEAD_OBJECT && performance.high) {
                             throw new OutputDisconnected();
                         }
@@ -336,18 +572,34 @@ final class NoutAudio {
                         AudioDeviceInfo route = track.getRoutedDevice();
                         if (route != null && route.getId() != routeId) {
                             routeId = route.getId();
+                            outputDeviceName = route.getProductName().toString();
                             Log.i(AUDIO_LOG, "Output route id=" + routeId + " type=" + route.getType()
-                                    + " rate=" + outputRate + " buffer=" + bufferFrames);
+                                    + " requested=" + request.rate + " rate=" + outputRate
+                                    + " channels=" + track.getChannelCount() + " fast=" + fast
+                                    + " buffer=" + bufferFrames + " fallback=" + outputRateFallback);
                         }
                     }
                     if (++blocks % 25 == 0) {
                         mayReopen = true;
                         int missed = track.getUnderrunCount();
-                        if (missed > underruns && requested < limit) {
-                            // Leave room for scheduling spikes while keeping the normal starting buffer.
-                            requested = Math.min(limit, requested + outputRate / 50);
-                            track.setBufferSizeInFrames(requested);
-                            bufferFrames = track.getBufferSizeInFrames();
+                        if (warmingAudiohub) {
+                            if (routeId == deviceId(request.audiohub) && System.nanoTime() >= warmUntil) {
+                                boolean dense = transport && engine.playbackBufferFrames(
+                                        AUDIOHUB_FAST_FRAMES, outputRate) > AUDIOHUB_FAST_FRAMES;
+                                requested = Math.min(capacity, dense ? AUDIOHUB_DENSE_FRAMES : AUDIOHUB_FAST_FRAMES);
+                                setTrackBuffer(track, requested, true);
+                                warmingAudiohub = false;
+                                Log.i(AUDIO_LOG, "Audiohub warm-up complete: "
+                                        + missed + " underruns, " + bufferFrames + " frames");
+                            }
+                        } else if (quad && !transport && outputIdle && requested > AUDIOHUB_FAST_FRAMES) {
+                            requested = AUDIOHUB_FAST_FRAMES;
+                            setTrackBuffer(track, requested, true);
+                        } else if (missed > underruns && requested < limit) {
+                            // Add headroom for real underruns on either output.
+                            int increment = quad ? 480 : outputRate / 50;
+                            requested = Math.min(limit, requested + increment);
+                            setTrackBuffer(track, requested, quad);
                         }
                         underruns = missed;
                     }
@@ -388,6 +640,8 @@ final class NoutAudio {
             outputRate = output.sampleRate;
             bufferFrames = output.bufferFrames + output.primeBlocks * NoutEngine.BLOCK;
             fast = output.lowLatency;
+            outputRateFallback = false;
+            outputDeviceName = "";
             engine.prepare(outputRate);
             nativeSession.prepare(outputRate, engine.heads);
             prepareTransportFade();
@@ -442,7 +696,8 @@ final class NoutAudio {
 
     private void prime(AudioTrack track, short[] buffer) throws IOException {
         // Fill the fast track before starting its clock to avoid a startup underrun.
-        int remaining = bufferFrames * 2;
+        int channels = track.getChannelCount();
+        int remaining = bufferFrames * channels;
         if (performance.high) Arrays.fill(buffer, (short) 0);
         while (remaining > 0 && outputNeeded(false)) {
             drainCommands();
@@ -451,7 +706,7 @@ final class NoutAudio {
             int written = track.write(buffer, 0, count, AudioTrack.WRITE_NON_BLOCKING);
             if (written == AudioTrack.ERROR_DEAD_OBJECT && performance.high) throw new OutputDisconnected();
             if (written < 0) throw new IOException("Audio output could not be primed");
-            advanceStartupSilence(written / 2);
+            advanceStartupSilence(written / channels);
             if (written < count) break;
             remaining -= written;
         }
@@ -459,7 +714,15 @@ final class NoutAudio {
 
     private void drainCommands() {
         Runnable command;
-        while ((command = commands.poll()) != null) command.run();
+        int pending = 0;
+        while ((command = commands.poll()) != null) {
+            command.run();
+            if (++pending == 16) {
+                if (nativeSession != null) nativeSession.flushCommands();
+                pending = 0;
+            }
+        }
+        if (pending > 0 && nativeSession != null) nativeSession.flushCommands();
     }
 
     private void resetRenderMeter() {
@@ -487,10 +750,15 @@ final class NoutAudio {
             advanceStartupSilence(NoutEngine.BLOCK);
             return;
         }
+        long started = performance.high ? System.nanoTime() : 0;
+        NoutRenderProfile measuring = profile;
+        long cpuStart = measuring == null ? 0 : android.os.Debug.threadCpuTimeNanos();
+        boolean modulated = applyLfos(NoutEngine.BLOCK);
         boolean hasSource = playing || audition || !transportFade.silent();
         boolean letEffectsRing = selected && spillOnPause && outputWarm();
         boolean hasTail = engine.effectTail() && (letEffectsRing || sendingTail);
         if (!hasSource && !hasTail) {
+            if (modulated && nativeSession != null) nativeSession.flushCommands();
             Arrays.fill(buffer, (short) 0);
             drainFrames = Math.max(0, drainFrames - NoutEngine.BLOCK);
             outputIdle = drainFrames == 0;
@@ -500,9 +768,12 @@ final class NoutAudio {
         drainFrames = 0;
         boolean transport = hasSource && transportFade.transport(playing);
         float[] inputGain = letEffectsRing && hasSource ? transportFade.inputEnvelope(playing, audition) : null;
-        long started = performance.high ? System.nanoTime() : 0;
+        if (measuring != null) {
+            measuring.begin(started, cpuStart);
+            measuring.controlsReady();
+        }
         if (nativeSession != null) nativeSession.setTapSink(outputSink);
-        engine.render(buffer, transport, touchedHeads, nativeSession, inputGain);
+        engine.render(buffer, transport, touchedHeads, nativeSession, inputGain, measuring);
         if (hasSource || letEffectsRing) tailFadePosition = 0;
         if (!letEffectsRing) {
             if (hasSource) {
@@ -521,6 +792,10 @@ final class NoutAudio {
         }
         if (!performance.high) return;
         long finished = System.nanoTime();
+        if (measuring != null) {
+            measuring.end(finished, android.os.Debug.threadCpuTimeNanos());
+            if (measuring.complete()) profile = null;
+        }
         long elapsed = finished - started;
         long deadline = 1_000_000_000L * NoutEngine.BLOCK / Math.max(8_000, outputRate);
         if (elapsed > deadline) deadlineMisses++;
@@ -555,16 +830,70 @@ final class NoutAudio {
         return Math.max(minBytes / 4, NoutEngine.BLOCK * 2);
     }
 
-    private static AudioTrack openTrack(int rate, int frames) throws IOException {
+    private static void primeAudiohubReserve(AudioTrack track, short[] wire, int extraFrames)
+            throws IOException {
+        Arrays.fill(wire, (short) 0);
+        int channels = track.getChannelCount();
+        int remaining = extraFrames * channels;
+        while (remaining > 0) {
+            int count = Math.min(remaining, wire.length);
+            int written = track.write(wire, 0, count, AudioTrack.WRITE_NON_BLOCKING);
+            if (written == AudioTrack.ERROR_DEAD_OBJECT) throw new OutputDisconnected();
+            if (written < 0) throw new IOException("Audiohub could not prime its playback reserve");
+            if (written < count) break;
+            remaining -= written;
+        }
+    }
+
+    private void setTrackBuffer(AudioTrack track, int frames, boolean fastAudiohub) {
+        track.setBufferSizeInFrames(frames);
+        bufferFrames = track.getBufferSizeInFrames();
+        if (fastAudiohub && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            track.setStartThresholdInFrames(bufferFrames);
+        }
+    }
+
+    private static AudioTrack openFastAudiohub(AudioDeviceInfo device) {
+        // Some builds grant the fast path only for particular buffer capacities.
+        AudioTrack track = tryFastAudiohub(device, AUDIOHUB_MAX_FRAMES);
+        return track != null ? track : tryFastAudiohub(device, AUDIOHUB_FAST_FRAMES);
+    }
+
+    private static AudioTrack tryFastAudiohub(AudioDeviceInfo device, int capacity) {
+        AudioTrack track = null;
+        try {
+            track = openTrack(96_000, capacity, AudioFormat.CHANNEL_OUT_QUAD);
+            if (track.setPreferredDevice(device)
+                    && track.getPerformanceMode() == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                    && track.getSampleRate() == 96_000 && track.getChannelCount() == 4) {
+                return track;
+            }
+            Log.i(AUDIO_LOG, "Android did not grant the Audiohub fast track at " + capacity + " frames");
+        } catch (IOException | IllegalStateException | IllegalArgumentException failure) {
+            Log.w(AUDIO_LOG, "Audiohub fast track unavailable at " + capacity + " frames", failure);
+        }
+        if (track != null) track.release();
+        return null;
+    }
+
+    private static void packStereoForAudiohub(short[] source, short[] target) {
+        for (int i = 0; i < source.length; i += 2) {
+            target[2 * i] = source[i];
+            target[2 * i + 1] = source[i + 1];
+        }
+    }
+
+    private static AudioTrack openTrack(int rate, int frames, int channelMask) throws IOException {
+        int frameBytes = Integer.bitCount(channelMask) * Short.BYTES;
         AudioTrack track = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .setChannelMask(channelMask)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                .setBufferSizeInBytes(frames * 4).build();
+                .setBufferSizeInBytes(frames * frameBytes).build();
         if (track.getState() == AudioTrack.STATE_INITIALIZED) return track;
         track.release();
         throw new IOException("Audio output could not open");

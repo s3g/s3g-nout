@@ -30,6 +30,7 @@ final class NoutLayerFieldDrawing {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path outline = new Path(), seams = new Path();
     private final float[] point = new float[2], gains = new float[NoutLayerPatch.COUNT];
+    private final float[] headX = new float[NoutEngine.COUNT], headY = new float[NoutEngine.COUNT];
     private final Matrix shaderMatrix = new Matrix();
     private final float density;
     private final int[] pixels = new int[TEXTURE * TEXTURE];
@@ -160,28 +161,26 @@ final class NoutLayerFieldDrawing {
         }
 
         for (int head = 0; head < NoutEngine.COUNT; head++) {
-            if (head == activeHead) continue;
-            NoutLayerField.toSurface(headPositions[2 * head], headPositions[2 * head + 1], point);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xe0162023);
-            canvas.drawCircle(point[0] * size, point[1] * size, 5 * density, paint);
-            paint.setColor(NoutDeck.COLORS[head]);
-            canvas.drawCircle(point[0] * size, point[1] * size, 3.4f * density, paint);
+            if (head == activeHead) {
+                NoutLayerField.toSurface(x, y, point);
+                field.gainsAt(point[0], point[1], gains);
+            } else {
+                NoutLayerField.toSurface(headPositions[2 * head], headPositions[2 * head + 1], point);
+            }
+            headX[head] = point[0] * size;
+            headY[head] = point[1] * size;
         }
-        NoutLayerField.toSurface(x, y, point);
-        field.gainsAt(point[0], point[1], gains);
-        float cursorX = point[0] * size, cursorY = point[1] * size;
-        if (selected >= 0) drawCursor(canvas, cursorX, cursorY, recording, activeHead);
+        if (selected >= 0) drawHeads(canvas, activeHead, recording);
         for (int site = 0; site < labels.length; site++) {
             if (site != selected) drawSite(canvas, site, labels[site], false);
         }
         if (selected >= 0) drawSite(canvas, selected, labels[selected], true);
-        else drawCursor(canvas, cursorX, cursorY, recording, activeHead);
         canvas.restoreToCount(clip);
         paint.setStyle(Paint.Style.STROKE);
         paint.setColor(0xff818f90);
         paint.setStrokeWidth(1.05f * density);
         canvas.drawPath(outline, paint);
+        if (selected < 0) drawHeads(canvas, activeHead, recording);
     }
 
     private void drawSite(Canvas canvas, int site, String label, boolean selected) {
@@ -215,17 +214,61 @@ final class NoutLayerFieldDrawing {
         paint.clearShadowLayer();
     }
 
-    private void drawCursor(Canvas canvas, float x, float y, boolean recording, int head) {
-        float ring = 8.2f * density;
+    private void drawHeads(Canvas canvas, int active, boolean recording) {
+        float margin = 10 * density;
+        float spacing = 16 * density;
+        float activeX = fit(headX[active], margin), activeY = fit(headY[active], margin);
+        int placed = 0;
+        for (int head = 0; head < headX.length; head++) {
+            if ((placed & (1 << head)) != 0) continue;
+            float x = headX[head], y = headY[head];
+            int group = 1 << head;
+            for (int other = head + 1; other < headX.length; other++) {
+                if ((placed & (1 << other)) == 0 && Math.abs(x - headX[other]) < 1
+                        && Math.abs(y - headY[other]) < 1) group |= 1 << other;
+            }
+            placed |= group;
+            int count = Integer.bitCount(group);
+            if (count == 1) {
+                if (head != active) drawHead(canvas, head, fit(x, margin), fit(y, margin), false, false);
+                continue;
+            }
+
+            // One leader keeps the true mix position visible when several heads share it.
+            float span = (count - 1) * spacing;
+            float first = Math.max(margin, Math.min(size - margin - span, x - span / 2));
+            float row = fit(y + (y > size / 2 ? -1 : 1) * 16 * density, margin);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.2f * density);
+            paint.setColor(NoutActivity.INK);
+            canvas.drawLine(x, y, Math.max(first, Math.min(first + span, x)), row, paint);
+            for (int other = head; other < headX.length; other++) {
+                if ((group & (1 << other)) == 0) continue;
+                if (other == active) {
+                    activeX = first;
+                    activeY = row;
+                } else drawHead(canvas, other, first, row, false, false);
+                first += spacing;
+            }
+        }
+        drawHead(canvas, active, activeX, activeY, true, recording);
+    }
+
+    private float fit(float value, float margin) {
+        return Math.max(margin, Math.min(size - margin, value));
+    }
+
+    private void drawHead(Canvas canvas, int head, float x, float y, boolean active, boolean recording) {
+        float half = (active ? 8 : 6.6f) * density;
+        float edge = half + 1.1f * density;
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xe0162023);
-        canvas.drawCircle(x, y, ring + .8f * density, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.35f * density);
-        paint.setColor(recording ? NoutActivity.RECORD : NoutActivity.INK);
-        canvas.drawCircle(x, y, ring, paint);
-        paint.setStyle(Paint.Style.FILL);
-        if (!recording) paint.setColor(NoutDeck.COLORS[head]);
-        canvas.drawCircle(x, y, 2.15f * density, paint);
+        paint.setColor(0xff172125);
+        canvas.drawRect(x - edge, y - edge, x + edge, y + edge, paint);
+        paint.setColor(active ? (recording ? NoutActivity.RECORD : NoutActivity.INK) : 0xff9eafb8);
+        canvas.drawRect(x - half, y - half, x + half, y + half, paint);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTextSize((active ? 11 : 9.5f) * density);
+        paint.setColor(0xff0e191c);
+        canvas.drawText(NoutDeck.HEAD_LABELS[head], x, y - (paint.ascent() + paint.descent()) / 2, paint);
     }
 }

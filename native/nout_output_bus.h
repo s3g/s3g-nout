@@ -26,6 +26,11 @@ public:
     // Allocation and buffer preparation happen on output open or sample-rate change.
     void prepare(int32_t rate, const OutputSettings& settings, float gain);
     void configure(const OutputSettings& settings) noexcept;
+    void configureSends(const std::array<int32_t, kNativeHeadCount>& delay,
+                        const std::array<int32_t, kNativeHeadCount>& reverb) noexcept {
+        settings_.delay = delay;
+        settings_.reverb = reverb;
+    }
     void clearTails() noexcept;
 
     // The result indicates delay and reverb tails. Meters are normalized linear amplitudes.

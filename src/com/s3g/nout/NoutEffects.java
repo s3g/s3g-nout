@@ -9,6 +9,7 @@ final class NoutEffects {
     interface OutputBus {
         boolean prepareBus(int rate, Settings settings, float gain);
         void configureBus(Settings settings);
+        void configureSends(int[] delay, int[] reverb);
         void clearTails();
         int renderBus(float[] heads, int javaHeads, int nativeHeads, int audible,
                       NoutLayerEffects.NativePlan layers, float[] inputGain,
@@ -116,6 +117,13 @@ final class NoutEffects {
         if (reverbTail > 0 && (prior.decay != values.decay || prior.predelay != values.predelay)) {
             reverbTail = Math.max(reverbTail, reverbMemory);
         }
+    }
+
+    void setSends(int[] delay, int[] reverb) {
+        if (Arrays.equals(settings.delay, delay) && Arrays.equals(settings.reverb, reverb)) return;
+        System.arraycopy(delay, 0, settings.delay, 0, COUNT);
+        System.arraycopy(reverb, 0, settings.reverb, 0, COUNT);
+        if (nativeBusReady) outputBus.configureSends(settings.delay, settings.reverb);
     }
 
     int processingWeight() {

@@ -115,7 +115,7 @@ final class NoutInspector extends View {
     }
 
     private void pulsar(Canvas canvas, NoutEngine.Head head) {
-        NoutPulsar.Controls settings = panels.pulsarControls();
+        NoutPulsar.Controls settings = panels.pulsarPreview();
         long state = owner.audio.playing || owner.audio.auditioning() ? head.visual.pulsar : 0;
         int rate = owner.audio.outputRate > 0 ? owner.audio.outputRate : NoutWave.LIBRARY_RATE;
         double duration = state == 0 ? NoutPulsar.estimatedMs(settings, rate) : NoutHeadVisual.pulsarDuration(state);

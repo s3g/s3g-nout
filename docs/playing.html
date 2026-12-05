@@ -21,7 +21,8 @@
         <p class="lead">The upper screen is the performance surface. The lower screen holds transport, mixer, engine settings, FX, and cues.</p>
         <h2 id="rings">The ring deck</h2>
         <p>Each ring holds one source from <strong>A–D</strong>. Each numbered head reads independently. Drag around a ring to move through its sound. Move between rings to blend adjacent sources. The selected engine determines how it reads the sound at that position.</p>
-        <p>On <strong>Deck</strong>, <strong>Rate</strong> sets the selected head’s playback speed. Use <strong>Reverse</strong> to change direction. In Loop mode you can move the left stick while paused to scrub from the last position. Let the stick center to stop moving.</p>
+        <p>On <strong>Deck</strong>, <strong>Rate</strong> sets the selected head’s playback speed. Use <strong>Reverse</strong> to flip that direction.</p>
+        <p>In <strong>Loop</strong> mode, move the left stick sideways to scrub forward or backward from the playhead. A small deflection moves slowly, and pushing farther increases the speed. Move the stick up or down to blend toward adjacent rings. This works during playback and while paused. With playback paused, let the stick return to center to stop the head at its new position.</p>
         <h2 id="controls">Thor controls</h2>
         <p>Use the left stick for the selected head and the right stick for its FX Zones blend. <kbd>Start</kbd> toggles playback, and <kbd>Select</kbd> confirms the highlighted control on the lower screen. See the <a href="interface.html#hardware">numbered hardware map</a> for the complete layout.</p>
 
@@ -36,12 +37,21 @@
         <h2 id="cues">Mark a cue</h2>
         <p>Open <strong>Cues</strong> to assign each cue to a head. Tap <strong>Mark</strong> or press the matching rear button to save that head’s ring blend and angle. <strong>Trigger</strong> jumps back and pauses the head’s position loop so the cue can take effect.</p>
 
+        <h2 id="automation">MIDI and LFOs</h2>
+        <p>Open <strong>Mixer → Controls</strong>. Assign a USB MIDI controller’s CCs or use one of the eight onboard LFOs. Targets include each head’s playback rate, level, pan, FX sends, and the sliders for its playback engines.</p>
+        <ol>
+          <li>For MIDI, choose a head and parameter, tap <strong>Learn</strong>, and move a controller knob or fader. NOUT shows the MIDI channel and CC it learned. Further moves set the slider’s base value.</li>
+          <li>Use <strong>Mappings</strong> to see learned controls or <strong>Clear</strong> to remove the selected mapping. The CC map is shared across projects.</li>
+          <li>Select a slot from <strong>1–8</strong>, choose a target, and set <strong>Shape</strong>, <strong>Rate</strong>, and <strong>Depth</strong>. <strong>Offset · BASE</strong> centers the sweep on the saved slider value. <strong>Offset · AUTO</strong> shifts the center near a limit to give both halves room. At 100% depth, AUTO sweeps the full range.</li>
+          <li>The destination’s thumb and readout follow the live value. The thin marker shows the saved value you edit with touch, buttons, or MIDI. Turning the LFO off restores that value. The project saves the LFO settings. The LFOs follow the audio clock and keep moving while the output stream stays open during Pause.</li>
+        </ol>
+
         <nav class="page-nav" aria-label="Chapter navigation"><a class="page-nav-link" href="interface.html"><span>Previous</span>Interface</a><a class="page-nav-link next" href="sound.html"><span>Next</span>Sound &amp; FX</a></nav>
       </main>
 
       <aside class="toc" aria-label="Manual navigation">
         <div class="toc-section"><h2>Manual</h2><a href="index.html">Start</a><a href="interface.html">Interface</a><a href="playing.html" aria-current="page">Playing</a><a href="sound.html">Sound &amp; FX</a><a href="capture.html">Capture</a></div>
-        <div class="toc-section"><h2>On this page</h2><a href="#rings">The ring deck</a><a href="#controls">Thor controls</a><a href="#motion">Loop a gesture</a><a href="#cues">Mark a cue</a></div>
+        <div class="toc-section"><h2>On this page</h2><a href="#rings">The ring deck</a><a href="#controls">Thor controls</a><a href="#motion">Loop a gesture</a><a href="#cues">Mark a cue</a><a href="#automation">MIDI and LFOs</a></div>
       </aside>
     </div>
     <footer class="manual-footer"><a href="index.html">s3g NOUT manual</a> · <a href="https://github.com/s3g/s3g-nout/releases">APK releases</a></footer>

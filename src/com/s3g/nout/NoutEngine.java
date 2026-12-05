@@ -7,6 +7,7 @@ final class NoutEngine {
     static final int COUNT = 4;
     static final int BLOCK = 256;
     static final int READER_FRAME_FIELDS = 11;
+    static final int LOOP_HEADER_FIELDS = COUNT * 5 + 2, LOOP_FRAME_FIELDS = 9 + COUNT * 2;
     static final int HEAD_MIN_DB = -48, HEAD_MAX_DB = 0;
     static final int DEFAULT_JOIN_MS = 3, MAX_JOIN_MS = 250, MAX_SEAM_DUCK = 75;
     static final int OUTPUT_MIN_DB = -18, OUTPUT_MAX_DB = 18, OUTPUT_DEFAULT_DB = 12;
@@ -28,6 +29,9 @@ final class NoutEngine {
         void restoreHead(int index, Head head);
         void selectTap(int head, boolean grains, float[] destination, boolean compare);
         boolean nativeReader(NoutPlayback.Mode mode);
+        boolean nativeLoopReader(NoutWave.Sample[] samples);
+        void renderLoopReader(int index, Head head, int first, int end, int outputFrame,
+                              double[] frames, float[] mix);
         long renderReader(int head, Head state, int first, int end, double[] frames, double[] phase,
                           float[] sourceGain, float[] sourceStep, double overlap, float[] mix);
     }
@@ -89,7 +93,7 @@ final class NoutEngine {
         float manualRadius, previewRadius, speed, rate, gain;
         Motion motion;
         boolean loop, radialHeld, angularHeld, scrubbing, mute, solo;
-        float level, touchMix, pitchRatio = 1f;
+        float level, touchMix, pitchRatio = 1f, pulsarMakeup = 1f;
         float panLeft = 1f, panRight = 1f, targetLeft = 1f, targetRight = 1f;
         float lastMotionAngle = -1, lastMotionRadius = -1;
         int motionAuditionWait;
@@ -108,7 +112,12 @@ final class NoutEngine {
         final NoutFormant.Controls formant = new NoutFormant.Controls();
         final NoutPulsar.Reader pulsar;
         int formantMask, waveMask, waveSeekWait, previewRemaining;
-        int pulsarReset;
+        int pulsarReset, stretchReset;
+        void resetStretch() {
+            stretchReset++;
+            for (NoutStretch.Reader reader : stretch) reader.reset();
+        }
+
         float waveAnchor = -1, handAngle = -1;
         boolean waveHandSeek, grainCuePending, auditioning, auditionCue;
         void cueWaves() {
@@ -157,6 +166,7 @@ final class NoutEngine {
     private final float[] mix = new float[BLOCK * 2], routedMix = new float[BLOCK * 2];
     private float[] headMix = mix;
     private final NoutEffects effects;
+    private final double[] loopFrames;
     private final NoutPerformance performance;
     private int sampleRate, seekFrames, stretchHop, outputFrame;
     private float clockSlew, spatialSlew;
@@ -179,6 +189,7 @@ final class NoutEngine {
         this.performance = performance;
         nativeMotion = performance.high ? new float[COUNT * BLOCK * 2] : null;
         readerFrames = performance.high ? new double[BLOCK * READER_FRAME_FIELDS] : null;
+        loopFrames = performance.high ? new double[LOOP_HEADER_FIELDS + BLOCK * LOOP_FRAME_FIELDS] : null;
         effects = new NoutEffects(performance, outputBus);
         this.samples = samples.clone();
         float[] rates = {1f, .5f, -.5f, .75f};
@@ -334,7 +345,7 @@ final class NoutEngine {
         head.audition.reset();
         head.cueWaves();
         resetMotionAudition(head);
-        for (NoutStretch.Reader reader : head.stretch) reader.reset();
+        head.resetStretch();
         Arrays.fill(head.phase, wrap(phase));
         publish(head);
     }
@@ -465,7 +476,7 @@ final class NoutEngine {
 
     static int defaultHeadDb(int index) { return index == 0 ? -11 : -15; }
 
-    void setMixer(int index, int db, int pan, boolean mute, boolean solo) {
+    void setMixer(int index, float db, float pan, boolean mute, boolean solo) {
         Head head = heads[index];
         head.level = amplitude(Math.max(HEAD_MIN_DB, Math.min(HEAD_MAX_DB, db)));
         int indexPan = panIndex(Math.max(-100, Math.min(100, pan)) / 100f);
@@ -508,7 +519,7 @@ final class NoutEngine {
 
     static int boundOutputDb(int db) { return Math.max(OUTPUT_MIN_DB, Math.min(OUTPUT_MAX_DB, db)); }
 
-    private static float amplitude(int db) { return (float) Math.pow(10, db / 20.0); }
+    private static float amplitude(float db) { return (float) Math.pow(10, db / 20.0); }
 
     void setMotion(int index, Motion motion, boolean enabled) {
         Head head = heads[index];
@@ -522,6 +533,8 @@ final class NoutEngine {
     }
 
     void setEffects(NoutEffects.Settings settings) { effects.set(settings); }
+
+    void setEffectSends(int[] delay, int[] reverb) { effects.setSends(delay, reverb); }
 
     NoutLayerEffects layers() { return effects.layers; }
     float fxPeak(boolean reverb) { return reverb ? effects.reverbPeak : effects.delayPeak; }
@@ -575,6 +588,11 @@ final class NoutEngine {
     }
 
     void render(short[] output, boolean transport, int touchedHeads, HeadTaps taps, float[] inputGain) {
+        render(output, transport, touchedHeads, taps, inputGain, null);
+    }
+
+    void render(short[] output, boolean transport, int touchedHeads, HeadTaps taps, float[] inputGain,
+                NoutRenderProfile profile) {
         Arrays.fill(mix, 0);
         nativeMotionMask = 0;
         for (int ring = 0; ring < COUNT; ring++) {
@@ -609,7 +627,9 @@ final class NoutEngine {
             }
         }
         boolean directTaps = effects.acceptsNativeHeads();
+        if (profile != null) profile.preparingTaps();
         int ready = taps == null ? 0 : taps.renderTaps(this, transport, touchedHeads, wanted, candidates, directTaps);
+        if (profile != null) profile.tapsReady();
         for (int index = 0; index < heads.length; index++) {
             Head head = heads[index];
             boolean touched = (touchedHeads & (1 << index)) != 0;
@@ -651,6 +671,7 @@ final class NoutEngine {
         if (transport) advanceMotionClocks();
         outputFrame += BLOCK;
         System.arraycopy(sourceTarget, 0, sourceGain, 0, COUNT);
+        if (profile != null) profile.headsReady();
         if (effects.finishNative(output, outputTarget)) {
             outputPeak = effects.outputMeters[0];
             outputRms = effects.outputMeters[1];
@@ -767,7 +788,7 @@ final class NoutEngine {
         head.waveHandSeek = head.grainCuePending = false;
         head.formantMask = head.seekRemaining = head.previewRemaining = 0;
         head.touchMix = 0;
-        for (NoutStretch.Reader reader : head.stretch) reader.reset();
+        head.resetStretch();
         if (audition) {
             head.previewRadius = head.radialHeld ? head.manualRadius : head.radius;
             System.arraycopy(head.phase, 0, head.previewPhase, 0, COUNT);
@@ -795,7 +816,7 @@ final class NoutEngine {
             Arrays.fill(head.previewPhase, head.previewPhase[0]);
             Arrays.fill(head.beforeSeek, head.beforeSeek[0]);
         }
-        for (NoutStretch.Reader reader : head.stretch) reader.reset();
+        head.resetStretch();
     }
 
     private void renderHead(int index, Head head, boolean anySolo, boolean audition, boolean touched,
@@ -821,10 +842,15 @@ final class NoutEngine {
         int grainLength = sampleRate * settings.size / 1000;
         int density = grainDensity(settings);
         int grainInterval = sampleRate / density;
-        float grainGain = Math.min(1f, 2f * grainInterval / grainLength);
+        boolean grainMakeup = performance.high && (head.mode == NoutPlayback.Mode.GRAINS
+                || settings.mode == NoutPlayback.Mode.GRAINS);
+        float grainGain = NoutPlayback.grainGain(grainLength, grainInterval, settings.grainWindow, grainMakeup);
+        float pulsarMakeup = performance.high && settings.mode == NoutPlayback.Mode.PULSAR
+                ? head.pulsar.makeupGain(settings.pulsar, pulsarOverlap) : 1f;
         float targetRadius = audition ? head.previewRadius : head.manualRadius;
         int firstReaderFrame = -1, lastReaderFrame = -1;
         boolean nativeReader = taps != null && taps.nativeReader(head.mode);
+        boolean nativeLoop = performance.high && taps != null && taps.nativeLoopReader(samples);
         for (int frame = 0; frame < BLOCK; frame++) {
             float target = !moveRadius ? targetRadius : performance.high
                     ? nativeMotion[motionBase + frame * 2] : motion.radiusAt(motionPhase);
@@ -857,7 +883,13 @@ final class NoutEngine {
             if (scratch && !head.scrubbing && !head.angularHeld) {
                 System.arraycopy(head.phase, 0, head.beforeSeek, 0, COUNT);
                 head.seekRemaining = 0;
-                if (performance.high) beginScrub(head, (float) phase[Math.round(radius)]);
+                if (performance.high) {
+                    if (firstReaderFrame >= 0) {
+                        finishReader(taps, index, head, firstReaderFrame, lastReaderFrame + 1, phase);
+                        firstReaderFrame = lastReaderFrame = -1;
+                    }
+                    beginScrub(head, (float) phase[Math.round(radius)]);
+                }
             }
             head.scrubbing = scratch;
             float motionAngle = !moveAngle ? -1f : performance.high
@@ -889,7 +921,12 @@ final class NoutEngine {
                         Arrays.fill(phase, head.scrubPhase);
                         if (audition) Arrays.fill(head.phase, head.scrubPhase);
                     }
-                    renderLoop(head, phase, radius, head.gain, fit, speed, destination, scratch);
+                    if (nativeLoop && (head.loopOptions != 0 || scratch || head.touchMix != 0
+                            || head.seekRemaining > 0 || firstReaderFrame >= 0)) {
+                        if (firstReaderFrame < 0) firstReaderFrame = frame;
+                        lastReaderFrame = frame;
+                        stageLoopReader(frame, head, scratch ? head.beforeSeek : phase, radius, speed);
+                    } else renderLoop(head, phase, radius, head.gain, fit, speed, destination, scratch);
                 } else {
                     head.touchMix += ((scratch ? 1f : 0f) - head.touchMix) * clockSlew;
                     renderLoopLegacy(head, phase, radius, head.gain * (1f - head.touchMix),
@@ -934,16 +971,18 @@ final class NoutEngine {
                     }
                 } else head.formantMask = 0;
             } else if (pulsarEngine) {
+                head.pulsarMakeup += (pulsarMakeup - head.pulsarMakeup) * clockSlew;
+                float gain = head.gain * head.pulsarMakeup;
                 if (head.gain >= .00001f) {
                     if (nativeReader) {
                         if (firstReaderFrame < 0) firstReaderFrame = frame;
                         lastReaderFrame = frame;
-                        stageReader(frame, head, phase, radius, head.gain, level > 0 ? 1 : 0, 0, 0);
+                        stageReader(frame, head, phase, radius, gain, level > 0 ? 1 : 0, 0, 0);
                     } else {
                         head.pulsar.tick(samples, phase, radius, FADE, settings.pulsar, sourceGain, sourceStep, frame,
                                 pulsarOverlap, level > 0);
-                        headMix[destination] += head.pulsar.left * head.gain * head.panLeft;
-                        headMix[destination + 1] += head.pulsar.right * head.gain * head.panRight;
+                        headMix[destination] += head.pulsar.left * gain * head.panLeft;
+                        headMix[destination + 1] += head.pulsar.right * gain * head.panRight;
                     }
                 }
             } else {
@@ -1013,7 +1052,36 @@ final class NoutEngine {
         System.arraycopy(phase, 0, readerFrames, offset, COUNT);
     }
 
+    private void stageLoopReader(int frame, Head head, double[] phase, float radius, double speed) {
+        int offset = LOOP_HEADER_FIELDS + frame * LOOP_FRAME_FIELDS;
+        loopFrames[offset++] = radius;
+        loopFrames[offset++] = head.gain * (1f - head.touchMix);
+        loopFrames[offset++] = head.panLeft;
+        loopFrames[offset++] = head.panRight;
+        loopFrames[offset++] = speed;
+        loopFrames[offset++] = head.seekRemaining / (float) seekFrames;
+        loopFrames[offset++] = head.gain * head.touchMix;
+        loopFrames[offset++] = head.scrubPhase;
+        loopFrames[offset++] = head.scrubVelocity;
+        System.arraycopy(phase, 0, loopFrames, offset, COUNT);
+        System.arraycopy(head.beforeSeek, 0, loopFrames, offset + COUNT, COUNT);
+    }
+
     private void finishReader(HeadTaps taps, int index, Head head, int first, int end, double[] phase) {
+        if (head.mode == NoutPlayback.Mode.LOOP) {
+            int offset = 0;
+            for (int ring = 0; ring < COUNT; ring++) {
+                loopFrames[offset++] = joinStart[ring];
+                loopFrames[offset++] = joinStep[ring];
+                loopFrames[offset++] = sourceGain[ring];
+                loopFrames[offset++] = sourceStep[ring];
+                loopFrames[offset++] = advance[ring];
+            }
+            loopFrames[offset++] = duckStart;
+            loopFrames[offset] = duckStep;
+            taps.renderLoopReader(index, head, first, end, outputFrame, loopFrames, headMix);
+            return;
+        }
         long visual = taps.renderReader(index, head, first, end, readerFrames, phase,
                 sourceGain, sourceStep, pulsarOverlap, headMix);
         switch (head.mode) {
@@ -1129,12 +1197,17 @@ final class NoutEngine {
                         fade, fit, speed, destination);
             }
         }
+        renderLoopScrub(head, radius, gain, destination);
+    }
+
+    private void renderLoopScrub(Head head, float radius, float gain, int destination) {
         float scrubGain = gain * head.touchMix;
-        if (scrubGain >= .00001f) {
-            readScrubTap(head, inner, FADE[FADE_TABLE_SIZE - fraction] * scrubGain, destination);
-            if (fraction > 0 && inner + 1 < COUNT) {
-                readScrubTap(head, inner + 1, FADE[fraction] * scrubGain, destination);
-            }
+        if (scrubGain < .00001f) return;
+        int inner = (int) radius;
+        int fraction = (int) ((radius - inner) * FADE_TABLE_SIZE);
+        readScrubTap(head, inner, FADE[FADE_TABLE_SIZE - fraction] * scrubGain, destination);
+        if (fraction > 0 && inner + 1 < COUNT) {
+            readScrubTap(head, inner + 1, FADE[fraction] * scrubGain, destination);
         }
     }
 

@@ -60,6 +60,8 @@ final class NoutPlayback {
 
     private static final int WINDOW_SIZE = 512;
     private static final float[][] WINDOW = new float[NoutPulsar.WINDOWS.length][WINDOW_SIZE];
+    private static final float[] WINDOW_ENERGY = new float[WINDOW.length];
+
     static {
         for (int i = 0; i < WINDOW_SIZE; i++) {
             WINDOW[0][i] = (float) (.5 - .5 * Math.cos(2 * Math.PI * i / WINDOW_SIZE));
@@ -67,6 +69,20 @@ final class NoutPlayback {
                 WINDOW[shape][i] = NoutPulsar.envelope(i / (float) WINDOW_SIZE, shape, .5f);
             }
         }
+        for (int shape = 0; shape < WINDOW.length; shape++) {
+            for (float sample : WINDOW[shape]) WINDOW_ENERGY[shape] += sample * sample;
+            WINDOW_ENERGY[shape] /= WINDOW_SIZE;
+        }
+    }
+
+    static float grainGain(int length, int interval, int window, boolean makeup) {
+        float base = Math.min(1f, 2f * interval / length);
+        if (!makeup) return base;
+        // Estimate the energy of decorrelated grains. Cap both makeup and individual hit level.
+        float overlap = length / (float) interval;
+        float rms = base * (float) Math.sqrt(overlap * WINDOW_ENERGY[window]);
+        float boost = Math.max(1f, Math.min(3.1622777f, 1f / rms));
+        return Math.min(1.41421356f, base * boost);
     }
 
     static float windowAt(float phase, int shape) {

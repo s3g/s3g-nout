@@ -8,11 +8,13 @@ if [[ -z "$APK" ]]; then
     exit 1
 fi
 
-adb shell "CLASSPATH=$APK app_process /system/bin com.s3g.nout.NoutDspStress"
+if [[ "${2:-}" != --profile ]]; then
+    adb shell "CLASSPATH=$APK app_process /system/bin com.s3g.nout.NoutDspStress"
+fi
 if [[ "$PACKAGE" == com.s3g.nout.thor ]]; then
     LIB="${APK%/*}/lib/arm64/libnout_native.so"
     OUTPUT_FLAG=
-    if [[ "${2:-}" == --output ]]; then OUTPUT_FLAG=--output; fi
+    case "${2:-}" in --output|--profile) OUTPUT_FLAG=$2 ;; esac
     adb shell "CLASSPATH=$APK app_process /system/bin com.s3g.nout.NoutNative $LIB $OUTPUT_FLAG"
 fi
 adb shell dumpsys thermalservice | sed -n '/Thermal Status:/p'

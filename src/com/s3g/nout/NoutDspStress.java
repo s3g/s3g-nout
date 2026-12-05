@@ -15,9 +15,50 @@ public final class NoutDspStress {
         layerFieldFixture();
         scrubFixture();
         cueSeekFixture();
+        engineLevelFixture();
         run("four grains", NoutPlayback.Mode.GRAINS);
         run("four formants", NoutPlayback.Mode.FORMANT);
         run("four pulsars", NoutPlayback.Mode.PULSAR);
+    }
+
+    private static void engineLevelFixture() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        NoutPlayback.Settings settings = new NoutPlayback.Settings();
+        double loop = engineDb(samples, settings);
+        settings.mode = NoutPlayback.Mode.GRAINS;
+        double grains = engineDb(samples, settings) - loop;
+        settings.size = 120;
+        settings.density = 240;
+        double dense = engineDb(samples, settings) - loop;
+        settings.mode = NoutPlayback.Mode.PULSAR;
+        double pulsar = engineDb(samples, settings) - loop;
+        settings.pulsar.burst = 8;
+        settings.pulsar.omit = 60;
+        double gaps = engineDb(samples, settings) - loop;
+        if (Math.abs(grains) > 2 || dense < -5 || dense > 2
+                || Math.abs(pulsar) > 2.5 || gaps > pulsar - 3) {
+            throw new AssertionError("Engine makeup or pulse gaps changed: "
+                    + grains + ", " + dense + ", " + pulsar + ", " + gaps);
+        }
+        System.out.printf(Locale.US,
+                "Engine levels  Grains %+.1f dB · dense Grains %+.1f dB · Pulsar %+.1f dB vs Loop · pulse gaps retained%n",
+                grains, dense, pulsar);
+    }
+
+    private static double engineDb(NoutWave.Sample[] samples, NoutPlayback.Settings settings) {
+        NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR);
+        for (int head = 0; head < NoutEngine.COUNT; head++) engine.setMixer(head, -12, 0, head != 0, false);
+        engine.setOutputDb(-12);
+        engine.setLoopSeam(0, 0);
+        engine.resetPosition(0, 0, 0, 1);
+        engine.setPlayback(0, settings);
+        short[] pcm = new short[NoutEngine.BLOCK * 2];
+        double energy = 0;
+        for (int block = 0; block < 480; block++) {
+            engine.render(pcm, true, 0);
+            if (block >= 96) for (short sample : pcm) energy += (double) sample * sample;
+        }
+        return 10 * Math.log10(energy / ((480 - 96) * pcm.length));
     }
 
     private static void cueSeekFixture() {

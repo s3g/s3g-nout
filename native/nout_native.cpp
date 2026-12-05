@@ -23,6 +23,7 @@
 #include "nout_engine.h"
 #include "nout_formant.h"
 #include "nout_layers.h"
+#include "nout_loop.h"
 #include "nout_output_bus.h"
 #include "nout_pulsar.h"
 #include "nout_reference.h"
@@ -371,6 +372,7 @@ public:
             pulsars_[head].setSeed(9539 + head * 7253);
             pulsars_[head].prepare(rate);
             pulsarResets_[head] = -1;
+            loopOptions_[head].reset(-1);
         }
         return true;
     }
@@ -378,6 +380,13 @@ public:
     void configureBus(const OutputSettings& settings) noexcept {
         if (busReady_) bus_.configure(settings);
     }
+
+    void configureSends(const std::array<int32_t, kNativeHeadCount>& delay,
+                        const std::array<int32_t, kNativeHeadCount>& reverb) noexcept {
+        if (busReady_) bus_.configureSends(delay, reverb);
+    }
+
+    void flushCommands() noexcept { engine_.processCommands(); }
 
     void clearBusTails() noexcept {
         if (busReady_) bus_.clearTails();
@@ -462,6 +471,46 @@ public:
         layerPlan_.sounding = sounding;
         layerPlan_.replaced = replaced;
         return true;
+    }
+
+    bool renderLoopReader(JNIEnv* env, jint index, jint reset, jint first, jint end,
+                          jint outputFrame, jint options, jdoubleArray frames, jfloatArray mix,
+                          jfloatArray scrubLeft, jfloatArray scrubRight) noexcept {
+        constexpr int header = readers::kLoopHeaderFields;
+        constexpr int stride = readers::kLoopFrameFields;
+        if (index < 0 || index >= kNativeHeadCount || options < 0 || options > 3
+                || first < 0 || end > kOutputFrames || first >= end || frames == nullptr || mix == nullptr
+                || env->GetArrayLength(frames) != header + kOutputFrames * stride
+                || env->GetArrayLength(mix) != kOutputSamples
+                || scrubLeft == nullptr || scrubRight == nullptr
+                || env->GetArrayLength(scrubLeft) != kNativeRingCount
+                || env->GetArrayLength(scrubRight) != kNativeRingCount) return false;
+        const int count = end - first;
+        env->GetDoubleArrayRegion(frames, 0, header, readerFrames_.data());
+        env->GetDoubleArrayRegion(frames, header + first * stride, count * stride, readerFrames_.data() + header);
+        env->GetFloatArrayRegion(mix, first * 2, count * 2, readerMix_.data());
+        readers::RingGains filterLeft{}, filterRight{};
+        env->GetFloatArrayRegion(scrubLeft, 0, kNativeRingCount, filterLeft.data());
+        env->GetFloatArrayRegion(scrubRight, 0, kNativeRingCount, filterRight.data());
+        if (env->ExceptionCheck()) return false;
+        readers::RingSamples samples{};
+        std::copy(engine_.samples().begin(), engine_.samples().end(), samples.begin());
+        for (const auto* sample : samples) if (sample == nullptr) return false;
+
+        const readers::LoopBlock block(readerFrames_.data());
+        auto& reader = loopOptions_[index];
+        reader.reset(reset);
+        const int hop = std::max(1, readerRate_ * 28 / 1000);
+        for (int frame = 0; frame < count; ++frame) {
+            const int offset = first + frame;
+            reader.render(samples, block, readerFrames_.data() + header + frame * stride,
+                          offset, static_cast<uint32_t>(outputFrame) + offset, hop, index, options,
+                          filterLeft, filterRight, readerMix_[frame * 2], readerMix_[frame * 2 + 1]);
+        }
+        env->SetFloatArrayRegion(mix, first * 2, count * 2, readerMix_.data());
+        env->SetFloatArrayRegion(scrubLeft, 0, kNativeRingCount, filterLeft.data());
+        env->SetFloatArrayRegion(scrubRight, 0, kNativeRingCount, filterRight.data());
+        return !env->ExceptionCheck();
     }
 
     jlong renderReader(JNIEnv* env, jint index, jint mode, jint reset, jint first, jint end,
@@ -737,7 +786,8 @@ private:
     std::array<std::array<readers::Formant, kNativeRingCount>, kNativeHeadCount> formants_{};
     int32_t readerRate_ = 48000;
     std::array<int32_t, kNativeHeadCount> pulsarResets_{};
-    std::array<double, kOutputFrames * kReaderFrameFields> readerFrames_{};
+    std::array<readers::LoopOptionsReader, kNativeHeadCount> loopOptions_{};
+    std::array<double, readers::kLoopHeaderFields + kOutputFrames * readers::kLoopFrameFields> readerFrames_{};
     StereoBlock readerMix_{};
     OutputBus bus_;
     LayerDsp layers_;
@@ -871,6 +921,12 @@ Java_com_s3g_nout_NoutNative_nativeInstallPreparedSample(JNIEnv*, jclass,
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_s3g_nout_NoutNative_nativeFlushCommands(JNIEnv*, jclass, jlong handle) {
+    auto* session = nout::fromHandle<nout::LiveSession>(handle);
+    if (session != nullptr) session->flushCommands();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_s3g_nout_NoutNative_nativeCloseSession(JNIEnv*, jclass, jlong handle) {
     delete nout::fromHandle<nout::LiveSession>(handle);
 }
@@ -891,6 +947,20 @@ Java_com_s3g_nout_NoutNative_nativeConfigureBus(JNIEnv* env, jclass, jlong handl
     if (session != nullptr && nout::readOutputSettings(env, packed, settings)) session->configureBus(settings);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_s3g_nout_NoutNative_nativeConfigureSends(JNIEnv* env, jclass, jlong handle,
+                                                jintArray delay, jintArray reverb) {
+    auto* session = nout::fromHandle<nout::LiveSession>(handle);
+    if (session == nullptr || delay == nullptr || reverb == nullptr
+            || env->GetArrayLength(delay) != nout::kNativeHeadCount
+            || env->GetArrayLength(reverb) != nout::kNativeHeadCount) return;
+    std::array<int32_t, nout::kNativeHeadCount> delayValues{}, reverbValues{};
+    env->GetIntArrayRegion(delay, 0, nout::kNativeHeadCount, delayValues.data());
+    env->GetIntArrayRegion(reverb, 0, nout::kNativeHeadCount, reverbValues.data());
+    if (env->ExceptionCheck()) return;
+    session->configureSends(delayValues, reverbValues);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_s3g_nout_NoutNative_nativeRenderBus(JNIEnv* env, jclass, jlong handle, jfloatArray heads,
         jint javaHeads, jint nativeHeads, jint audibleHeads, jintArray slots, jfloatArray envelopes,
@@ -905,6 +975,15 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_s3g_nout_NoutNative_nativeClearBusTails(JNIEnv*, jclass, jlong handle) {
     auto* session = nout::fromHandle<nout::LiveSession>(handle);
     if (session != nullptr) session->clearBusTails();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_s3g_nout_NoutNative_nativeRenderLoopReader(JNIEnv* env, jclass, jlong handle,
+        jint index, jint reset, jint first, jint end, jint outputFrame, jint options,
+        jdoubleArray frames, jfloatArray mix, jfloatArray scrubLeft, jfloatArray scrubRight) {
+    auto* session = nout::fromHandle<nout::LiveSession>(handle);
+    return session != nullptr && session->renderLoopReader(env, index, reset, first, end,
+            outputFrame, options, frames, mix, scrubLeft, scrubRight);
 }
 
 extern "C" JNIEXPORT jlong JNICALL

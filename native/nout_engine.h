@@ -126,6 +126,7 @@ public:
                          uint32_t grainRandom) noexcept;
 
     /** Consumer entry point. No allocation, locks, I/O, or JNI work. */
+    void processCommands() noexcept;
     void render(float* output, int32_t frameCount, bool transport, int32_t touchedHeads,
                 const float* motion = nullptr, uint32_t motionMask = 0,
                 int32_t grainLimit = 96000, float* headTaps = nullptr) noexcept;
@@ -203,7 +204,6 @@ private:
     };
 
     bool push(const EngineCommand& command) noexcept;
-    void processCommands() noexcept;
     void apply(const EngineCommand& command) noexcept;
     void readRing(int32_t ring, double phase, float gain,
                   float left, float right, float& mixLeft, float& mixRight) const noexcept;
@@ -219,10 +219,6 @@ private:
                       int32_t length, int32_t interval, float gain, bool running,
                       float& left, float& right) const noexcept;
     void updateScrub(Head& head, bool active) noexcept;
-    static float cubicSample(const ImmutableSample& sample, double position,
-                             int32_t channel, bool wrapEdge) noexcept;
-    static float sampleAt(const ImmutableSample& sample, int32_t frame,
-                          int32_t channel, bool wrapEdge) noexcept;
     static double wrap(double phase) noexcept;
 
     static constexpr std::size_t kCommandCapacity = 256;
@@ -240,6 +236,7 @@ private:
     std::array<Head, kNativeHeadCount> heads_{};
     std::array<float, 513> fade_{};
     std::array<std::array<float, 512>, kGrainWindows> grainWindow_{};
+    std::array<float, kGrainWindows> grainWindowEnergy_{};
     std::atomic<int32_t> droppedCommands_{0};
     std::atomic<int32_t> retirementOverflow_{0};
     std::atomic<int64_t> callbackCount_{0};

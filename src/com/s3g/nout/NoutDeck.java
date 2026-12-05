@@ -13,7 +13,7 @@ import android.view.View;
 final class NoutDeck extends View {
     static final int[] COLORS = {0xff8bd1c7, 0xffe2a875, 0xffbba8ec, 0xffb0c589};
     private static final float INNER = .153f, STEP = .101f;
-    private static final String[] HEAD_LABELS = {"1", "2", "3", "4"};
+    static final String[] HEAD_LABELS = {"1", "2", "3", "4"};
     private static final double TURN = 2 * Math.PI;
     private final NoutActivity panel;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

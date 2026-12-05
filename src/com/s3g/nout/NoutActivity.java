@@ -12,6 +12,8 @@ import android.graphics.Point;
 import android.graphics.Typeface;
 import android.hardware.display.DisplayManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
@@ -122,10 +124,23 @@ public final class NoutActivity extends Activity {
     private AudioManager audioManager;
     private AudioFocusRequest focus;
     private Button play, libraryButton, projectsButton, load, mic, match, record, motion, clear, motionMode;
-    private Button outputBackend;
+    private Button outputRateButton;
+    private TextView outputFormat;
+    private int outputRateChoice;
+    private AudioDeviceInfo audiohub;
+    private final AudioDeviceCallback outputDevices = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) {
+            if (started) refreshOutputDevices();
+        }
+
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) {
+            if (started) refreshOutputDevices();
+        }
+    };
     private NoutDropdown mode;
     private TextView status, projectTitle, readout, rateValue, sourceLabel, sourceLevel, outputLevel;
-    private SeekBar rate;
+    private NoutSlider rate;
+    private float shownRate = Float.NaN;
     private String message = "";
     private NoutPerformance performance;
     private PowerManager powerManager;
@@ -173,6 +188,8 @@ public final class NoutActivity extends Activity {
         audio = new NoutAudio(sources, performance);
         audio.setOutputDb(savedOutputDb());
         if (thorBuild()) {
+            int savedRate = prefs.getInt("outputRate", 0);
+            outputRateChoice = savedRate == 48_000 || savedRate == 96_000 ? savedRate : 0;
             thorDisplays = getSystemService(DisplayManager.class);
             thorController = new NoutThorController(this);
         }
@@ -192,16 +209,23 @@ public final class NoutActivity extends Activity {
         super.onStart();
         started = true;
         warmthSuspendedByFocus = false;
+        if (thorBuild()) {
+            refreshOutputDevices();
+            audioManager.registerAudioDeviceCallback(outputDevices, ui);
+        }
         refreshOutputWarmth();
         if (thorDisplays != null) {
             thorDisplays.registerDisplayListener(thorDisplayListener, ui);
             showThorPresentation();
         }
+        panels.startAutomation();
         refreshStatus();
     }
 
     @Override protected void onStop() {
         started = false;
+        if (thorBuild()) audioManager.unregisterAudioDeviceCallback(outputDevices);
+        panels.stopAutomation();
         refreshOutputWarmth();
         ui.removeCallbacks(refresh);
         if (thorDisplays != null) {
@@ -311,6 +335,7 @@ public final class NoutActivity extends Activity {
     }
 
     private void buildInterface() {
+        if (panels != null) panels.stopAutomation();
         boolean thor = thorBuild();
         if (thorPresentation != null) stopThorPresentation();
         thorControls = null;
@@ -396,7 +421,10 @@ public final class NoutActivity extends Activity {
         captureRoot = root;
         setContentView(root);
         updateButtons();
-        if (thor && started) showThorPresentation();
+        if (thor && started) {
+            showThorPresentation();
+            panels.startAutomation();
+        }
     }
 
     private void showCapture() {
@@ -630,6 +658,7 @@ public final class NoutActivity extends Activity {
         rateRow.addView(rateValue, new LinearLayout.LayoutParams(0, -1, 1));
         controls.addView(rateRow, new LinearLayout.LayoutParams(-1, dp(22)));
         rate = new NoutSlider(this);
+        shownRate = Float.NaN;
         rate.setMax(160);
         if (thorBuild()) rate.setKeyProgressIncrement(10);
         rate.setContentDescription("Head playback rate");
@@ -641,8 +670,7 @@ public final class NoutActivity extends Activity {
                 int head = selectedHead;
                 float speed = (value - 80) / 40f;
                 rates[head] = speed;
-                audio.setRate(head, speed);
-                rateValue.setText(speedText(speed));
+                sendRate(head);
                 if (!dragging) persistRate(head);
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
@@ -772,25 +800,67 @@ public final class NoutActivity extends Activity {
         controls.addView(output, new LinearLayout.LayoutParams(-1, dp(39)));
         outputLevel = label("Peak —   RMS —", 12, MUTED);
         if (thorBuild()) {
-            LinearLayout meterRow = row();
-            meterRow.addView(outputLevel, new LinearLayout.LayoutParams(0, dp(34), 1));
-            outputBackend = button("", () -> {
-                audio.toggleOboe();
-                refreshOutputBackend();
-            });
-            meterRow.addView(outputBackend, new LinearLayout.LayoutParams(dp(128), dp(34)));
-            controls.addView(meterRow);
-            refreshOutputBackend();
+            controls.addView(outputLevel, new LinearLayout.LayoutParams(-1, dp(34)));
+            LinearLayout rateRow = row();
+            rateRow.addView(label("Output sample rate", 14, INK),
+                    new LinearLayout.LayoutParams(0, dp(34), 1));
+            outputRateButton = button("", this::chooseOutputRate);
+            outputRateButton.setContentDescription("Choose output sample rate");
+            rateRow.addView(outputRateButton, new LinearLayout.LayoutParams(dp(128), dp(34)));
+            controls.addView(rateRow);
+            outputFormat = label("", 12, MUTED);
+            outputFormat.setSingleLine();
+            outputFormat.setEllipsize(TextUtils.TruncateAt.END);
+            controls.addView(outputFormat, new LinearLayout.LayoutParams(-1, dp(24)));
+            refreshOutputSettings();
         } else {
             controls.addView(outputLevel, new LinearLayout.LayoutParams(-1, dp(24)));
         }
     }
 
-    private void refreshOutputBackend() {
-        if (outputBackend == null) return;
-        String label = audio.oboeRequested() ? "Oboe (test)" : "AudioTrack";
-        if (!label.contentEquals(outputBackend.getText())) outputBackend.setText(label);
-        outputBackend.setEnabled(audio.canUseOboe() && !audio.playing && !audio.auditioning());
+    private void refreshOutputSettings() {
+        if (outputRateButton == null) return;
+        String rateText = outputRateChoice == 0 ? "Auto" : (outputRateChoice / 1000) + " kHz";
+        if (!rateText.contentEquals(outputRateButton.getText())) outputRateButton.setText(rateText);
+        outputRateButton.setEnabled(canChangeOutputRate());
+        String formatText = "Output closed";
+        if (audio.active && audio.outputRate > 0) {
+            String name = audio.outputDeviceName;
+            if (name.equals("USB-Audio - Audiohub 2x4")) name = "Audiohub";
+            if (name.isEmpty()) name = audio.oboeActive ? "Oboe" : "AudioTrack";
+            formatText = name + " · " + audio.outputRate / 1000 + " kHz · "
+                    + (audio.fast ? "Fast" : "Standard")
+                    + (audio.outputRateFallback ? " · 96 kHz unavailable" : "");
+        }
+        if (!formatText.contentEquals(outputFormat.getText())) outputFormat.setText(formatText);
+    }
+
+    private boolean canChangeOutputRate() {
+        return !audio.oboeRequested() && !audio.playing && !audio.auditioning()
+                && (!audio.active || audio.outputIdle) && !micBusy()
+                && !requestingScreen && !tabletTake && NoutTake.active == null;
+    }
+
+    private void chooseOutputRate() {
+        if (!canChangeOutputRate()) return;
+        String[] labels = audiohub == null ? new String[]{"Auto", "48 kHz"}
+                : new String[]{"Auto", "48 kHz", "96 kHz"};
+        int initial = outputRateChoice == 48_000 ? 1 : outputRateChoice == 96_000
+                && audiohub != null ? 2 : outputRateChoice == 0 ? 0 : -1;
+        alert().setTitle("Output sample rate")
+                .setSingleChoiceItems(labels, initial, (dialog, selection) -> {
+                    dialog.dismiss();
+                    if (!canChangeOutputRate() || selection == 2 && audiohub == null) return;
+                    outputRateChoice = selection == 0 ? 0 : selection == 1 ? 48_000 : 96_000;
+                    prefs.edit().putInt("outputRate", outputRateChoice).apply();
+                    audio.configureOutput(outputRateChoice, audiohub);
+                    refreshOutputSettings();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void refreshOutputDevices() {
+        audiohub = NoutAudio.findFastAudiohub(audioManager);
+        audio.configureOutput(outputRateChoice, audiohub);
     }
 
     static String outputText(int db) {
@@ -850,7 +920,7 @@ public final class NoutActivity extends Activity {
     }
 
     private void beginHeadGesture(int head, boolean radial, boolean angular, MotionInput input, long time) {
-        selectHead(head);
+        if (input != MotionInput.JOYSTICK || head != selectedHead) selectHead(head);
         if (!audio.playing && !audio.auditioning()) stopPreview();
         if (audio.playing || audio.auditioning() || acquireAudioFocus()) {
             audio.audition(head, true);
@@ -971,16 +1041,41 @@ public final class NoutActivity extends Activity {
     }
 
     int loopJoin() { return panels == null ? NoutEngine.DEFAULT_JOIN_MS : panels.loopJoin(); }
-    boolean reverseHead(int head) { return rates[head] < 0; }
+    boolean reverseHead(int head) {
+        return (panels == null ? rates[head] : panels.effectiveRate(head, rates[head])) < 0;
+    }
 
     boolean headAudible(int head) { return panels.audible(head); }
 
     private void changeSpeed(float speed) {
         int head = selectedHead;
         rates[head] = speed;
-        audio.setRate(head, speed);
+        sendRate(head);
         persistRate(head);
         updateButtons();
+    }
+
+    void sendRate(int head) {
+        audio.setRate(head, rates[head]);
+        if (head == selectedHead) refreshRate();
+    }
+
+    void refreshRate() {
+        float base = rates[selectedHead];
+        float live = panels == null ? base : panels.effectiveRate(selectedHead, base);
+        rate.showValue(Math.round(rates[selectedHead] * 40) + 80, Math.round(live * 40) + 80);
+        if (shownRate != live) {
+            shownRate = live;
+            rateValue.setText(speedText(live));
+        }
+    }
+
+    void setMidiRate(int head, int position) {
+        float speed = position / 40f;
+        if (rates[head] == speed) return;
+        rates[head] = speed;
+        sendRate(head);
+        persistRate(head);
     }
 
     private void persistRate(int head) { prefs.edit().putFloat("rate" + head, rates[head]).apply(); }
@@ -1719,8 +1814,7 @@ public final class NoutActivity extends Activity {
         shade(motion, enabled != 0, ACTIVE);
         clear.setContentDescription(linked ? "Clear group motion" : "Clear head motion");
         clear.setEnabled(canEdit);
-        rate.setProgress(Math.round(rates[selectedHead] * 40) + 80);
-        rateValue.setText(speedText(rates[selectedHead]));
+        refreshRate();
         NoutWave.Sample sample = sources[selectedSource];
         sourceLabel.setText(String.format(Locale.US, "%s  %s  ·  %.1f s · %s", slotName(selectedSource),
                 sourceNames[selectedSource], sample.frames / (float) sample.rate, sample.channels == 1 ? "mono" : "stereo"));
@@ -1755,7 +1849,7 @@ public final class NoutActivity extends Activity {
             releaseFocusAfterPause = false;
         }
         String shadowStatus = performance.high ? audio.nativeShadowStatus() : "";
-        refreshOutputBackend();
+        refreshOutputSettings();
         panels.refreshInspector();
         updateReadout();
         if (audio.active && !audio.outputIdle) {

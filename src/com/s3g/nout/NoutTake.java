@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.concurrent.locks.LockSupport;
 
 final class NoutTake {
+    static final int VIDEO_FPS = 30;
     interface Listener {
         void started();
         void finished(String message);
@@ -51,6 +52,8 @@ final class NoutTake {
     private final int width, height, density;
     private final PcmBlock[] pcm = new PcmBlock[QUEUE];
     private final ByteBuffer audioData = ByteBuffer.allocate(CHUNK * 4).order(ByteOrder.LITTLE_ENDIAN);
+    private final short[] captureHistory = new short[NoutCaptureDecimator.HISTORY_SAMPLES];
+    private long captureHistoryEnd = -1;
     private volatile long written, read, begin, finish;
     private long lastPcmEnd, audioFrames;
     private int lastRate;
@@ -159,6 +162,12 @@ final class NoutTake {
             long position = (frame - block.start) * block.rate;
             int count = block.samples.length / 2;
             int index = Math.min(count - 1, (int) (position / RATE));
+            if (block.rate == RATE * 2) {
+                short[] history = captureHistoryEnd == block.start ? captureHistory : null;
+                audioData.putShort(NoutCaptureDecimator.sample(block.samples, history, index * 2));
+                audioData.putShort(NoutCaptureDecimator.sample(block.samples, history, index * 2 + 1));
+                continue;
+            }
             int next = Math.min(count - 1, index + 1);
             int fraction = (int) (position % RATE);
             for (int channel = 0; channel < 2; channel++) {
@@ -173,6 +182,13 @@ final class NoutTake {
         while (read < written) {
             PcmBlock block = pcm[(int) (read & (QUEUE - 1))];
             if (frame < block.end) return block;
+            if (block.rate == RATE * 2) {
+                System.arraycopy(block.samples, block.samples.length - captureHistory.length,
+                        captureHistory, 0, captureHistory.length);
+                captureHistoryEnd = block.end;
+            } else {
+                captureHistoryEnd = -1;
+            }
             read++;
         }
         return null;
@@ -209,7 +225,7 @@ final class NoutTake {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_FPS);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000);
         return format;
@@ -251,7 +267,7 @@ final class NoutTake {
     private void encodeVideo(EncodeTrack video, EncodeTrack audio, TakeMuxer mux,
                              NoutDualScreenVideo composite, Surface surface) throws IOException {
         VirtualDisplay display = projection.createVirtualDisplay("NOUT recording",
-                composite == null ? width : bothScreens.width,
+                composite == null ? width : bothScreens.upperWidth,
                 composite == null ? height : bothScreens.upperHeight, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 composite == null ? surface : composite.upperSurface(), null, ui);

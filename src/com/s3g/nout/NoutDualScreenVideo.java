@@ -27,10 +27,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Composites the projected upper display, lower presentation, and controller into one video. */
 final class NoutDualScreenVideo implements AutoCloseable {
+    private static final int CAPTURE_SIZE = 1080;
+
     static final class Source extends Binder {
         final Window lowerWindow;
         final NoutThorCaptureControls.State controls;
-        final int width, height, upperHeight, lowerWidth, lowerHeight, railWidth;
+        final int width = CAPTURE_SIZE, height = CAPTURE_SIZE;
+        final int upperWidth, upperHeight, lowerWidth, lowerHeight, railWidth;
 
         Source(Window lowerWindow, int upperWidth, int upperHeight, int lowerWidth, int lowerHeight,
                NoutThorCaptureControls.State controls) {
@@ -38,20 +41,21 @@ final class NoutDualScreenVideo implements AutoCloseable {
             this.controls = controls;
             // Match the physical proportions of the 6-inch and 3.92-inch Thor panels.
             double lowerScale = (3.92 / 6) * Math.hypot(upperWidth, upperHeight) / Math.hypot(lowerWidth, lowerHeight);
-            double tall = upperHeight + lowerHeight * lowerScale;
-            double scale = Math.min(1, Math.min(1600.0 / upperWidth, 1440 / tall));
-            width = Math.max(6, (int) (upperWidth * scale) & ~1);
-            height = Math.max(4, (int) Math.round(tall * scale) & ~1);
-            this.lowerWidth = Math.max(2, Math.min(width - 2, (int) Math.round(lowerWidth * lowerScale * scale) & ~1));
-            this.lowerHeight = Math.max(2, Math.min(height - 2, (int) Math.round(lowerHeight * lowerScale * scale)));
-            this.upperHeight = height - this.lowerHeight;
+            double lowerPhysicalWidth = lowerWidth * lowerScale, lowerPhysicalHeight = lowerHeight * lowerScale;
+            double wide = Math.max(upperWidth, lowerPhysicalWidth);
+            double tall = upperHeight + lowerPhysicalHeight;
+            double scale = CAPTURE_SIZE / Math.max(wide, tall);
+            this.upperWidth = Math.max(2, (int) Math.round(upperWidth * scale) & ~1);
+            this.lowerWidth = Math.max(2, Math.min(width - 2, (int) Math.round(lowerPhysicalWidth * scale) & ~1));
+            this.lowerHeight = Math.max(2, Math.min(height - 2, (int) Math.round(lowerPhysicalHeight * scale)));
+            this.upperHeight = Math.max(2, Math.min(height - this.lowerHeight, (int) Math.round(upperHeight * scale)));
             railWidth = (width - this.lowerWidth) / 2;
         }
     }
 
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
     private static final int COPY_IDLE = -2, COPY_PENDING = -1;
-    private static final long FRAME_US = 1_000_000 / 30;
+    private static final long FRAME_US = 1_000_000 / NoutTake.VIDEO_FPS;
     private static final long LOWER_TIMEOUT_US = 1_500_000;
     private static final String VERTEX =
             "attribute vec2 position; attribute vec2 uv; uniform mat4 transform; varying vec2 tex;"
@@ -80,7 +84,7 @@ final class NoutDualScreenVideo implements AutoCloseable {
     private volatile int lowerResult = COPY_IDLE;
     private volatile boolean closed;
     private boolean upperReady, lowerReady;
-    private long nextFrameUs, lastLowerUs;
+    private long nextFrameUs, lastLowerUs, frameEpochUs, frameIndex;
 
     NoutDualScreenVideo(Source source, Surface output) throws IOException {
         this.source = source;
@@ -98,7 +102,7 @@ final class NoutDualScreenVideo implements AutoCloseable {
             lowerProgram = new QuadProgram(false);
             upperImage = createTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
             upperTexture = new SurfaceTexture(upperImage);
-            upperTexture.setDefaultBufferSize(source.width, source.upperHeight);
+            upperTexture.setDefaultBufferSize(source.upperWidth, source.upperHeight);
             upperSurface = new Surface(upperTexture);
 
             lowerImage = createTexture(GLES20.GL_TEXTURE_2D);
@@ -152,11 +156,22 @@ final class NoutDualScreenVideo implements AutoCloseable {
             });
         }
         if (!upperReady || !lowerReady) return;
+        if (frameEpochUs == 0) frameEpochUs = now;
+        long due = (now - frameEpochUs) * NoutTake.VIDEO_FPS / 1_000_000;
+        // Keep the frame grid on the audio clock and skip old slots if rendering falls behind.
+        frameIndex = Math.max(frameIndex, due - 1);
+        long presentationNs = frameEpochUs * 1_000 + frameIndex * 1_000_000_000 / NoutTake.VIDEO_FPS;
+        nextFrameUs = frameEpochUs + (++frameIndex * 1_000_000 + NoutTake.VIDEO_FPS - 1) / NoutTake.VIDEO_FPS;
         if (controller.update()) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, controlsImage);
             GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, controller.bitmap);
         }
-        GLES20.glViewport(0, source.lowerHeight, source.width, source.upperHeight);
+        int background = NoutActivity.PANEL;
+        GLES20.glClearColor(((background >> 16) & 255) / 255f,
+                ((background >> 8) & 255) / 255f, (background & 255) / 255f, 1);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        GLES20.glViewport((source.width - source.upperWidth) / 2, source.lowerHeight,
+                source.upperWidth, source.upperHeight);
         upperProgram.draw(quad, upperImage, upperMatrix);
         GLES20.glViewport(source.railWidth, 0, source.lowerWidth, source.lowerHeight);
         lowerProgram.draw(quad, lowerImage, lowerMatrix);
@@ -164,7 +179,7 @@ final class NoutDualScreenVideo implements AutoCloseable {
         lowerProgram.draw(quad, controlsImage, leftRailMatrix);
         GLES20.glViewport(source.width - source.railWidth, 0, source.railWidth, source.lowerHeight);
         lowerProgram.draw(quad, controlsImage, rightRailMatrix);
-        if (!EGLExt.eglPresentationTimeANDROID(display, windowSurface, now * 1000)
+        if (!EGLExt.eglPresentationTimeANDROID(display, windowSurface, presentationNs)
                 || !EGL14.eglSwapBuffers(display, windowSurface)) {
             throw new IOException("The two-screen encoder surface stopped accepting frames.");
         }

@@ -17,6 +17,9 @@ final class NoutPulsar {
     private static final int DEFAULT_FORM = position(500, 1, 2000);
     private static final int DEFAULT_SIZE = position(4, .5, 1000);
     private static final float[][] WINDOW = new float[WINDOWS.length][TABLE + 1];
+    private static final float[][] WINDOW_AREA = new float[WINDOWS.length][2];
+    private static final float[][] WINDOW_ENERGY = new float[WINDOWS.length][2];
+    private static final float OUTPUT_PAD = .8f;
 
     static {
         float peak = 0;
@@ -30,6 +33,14 @@ final class NoutPulsar {
         }
         for (int i = 1; i < TABLE; i++) WINDOW[3][i] /= peak;
         for (int i = 1; i < TABLE; i++) WINDOW[4][i] = WINDOW[3][TABLE - i];
+        for (int shape = 0; shape < WINDOW.length; shape++) {
+            for (int i = 0; i < TABLE; i++) {
+                int half = i / (TABLE / 2);
+                float value = envelope((i + .5f) / TABLE, shape, .5f);
+                WINDOW_AREA[shape][half] += value / (TABLE / 2);
+                WINDOW_ENERGY[shape][half] += value * value / (TABLE / 2);
+            }
+        }
     }
 
     static final class Controls {
@@ -169,6 +180,19 @@ final class NoutPulsar {
             targetSize = size(config.size);
         }
 
+        float makeupGain(Controls config, double maximumOverlap) {
+            double period = sampleRate / targetFrequency;
+            double maximum = maximumOverlap * (1 - config.jitter * .0045) * period;
+            double duty = duration(sampleRate / targetForm, maximum) / period;
+            float peak = .1f + .008f * config.skew;
+            float[] area = WINDOW_AREA[config.window], energy = WINDOW_ENERGY[config.window];
+            double mean = peak * area[0] + (1 - peak) * area[1];
+            double meanSquare = peak * energy[0] + (1 - peak) * energy[1];
+            // Model the pulse train's duty and overlap pad, leaving Burst and Omit gaps intact.
+            double rms = OUTPUT_PAD * Math.sqrt(duty * meanSquare) / Math.max(1, duty * mean);
+            return (float) Math.max(1, Math.min(2.5118864, .9 / rms));
+        }
+
         void tick(NoutWave.Sample[] samples, double[] phase, float radius, float[] fade, Controls config,
                   float[] sourceGain, float[] sourceStep, int frame, double maximumOverlap, boolean emit) {
             if (frequency == 0) {
@@ -206,7 +230,7 @@ final class NoutPulsar {
                 if (++pulse.age >= pulse.duration) pulse.clear();
             }
             overlapGain += (1 / Math.max(1f, envelopes) - overlapGain) * smoothing;
-            float dryL = left * overlapGain * .8f, dryR = right * overlapGain * .8f;
+            float dryL = left * overlapGain * OUTPUT_PAD, dryR = right * overlapGain * OUTPUT_PAD;
             outL = dc(dryL - inL + pole * outL);
             outR = dc(dryR - inR + pole * outR);
             inL = dryL;

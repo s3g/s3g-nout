@@ -53,6 +53,8 @@ final class NoutNative {
         private static final int HEAD_STATE_STRIDE = NoutEngine.COUNT + 8
                 + NoutPerformance.THOR.grainVoices * NoutPlayback.GRAIN_VOICE_FIELDS;
         private static final int REQUIRED_MATCHES = 8, RECHECK_INTERVAL = 16;
+        private int recheckInterval = RECHECK_INTERVAL;
+        private int recheckSpacing = 3;
         private static final float MAX_TAP_ERROR = 1f / 128;
         private final float[] taps = new float[NoutEngine.COUNT * HEAD_SAMPLES];
         private final double[] headStates = new double[NoutEngine.COUNT * HEAD_STATE_STRIDE];
@@ -62,8 +64,9 @@ final class NoutNative {
         private final int[] outputSettings = new int[NoutEngine.COUNT * 2 + 12];
         private final int[] readerOptions = new int[10];
         private final float[] readerSettings = new float[7];
+        private final NoutWave.Sample[] installedSamples;
         private volatile long handle;
-        private volatile int selectedTapSinks, nativeBusSinks, nativeReaderSinks;
+        private volatile int selectedTapSinks, nativeBusSinks, nativeReaderSinks, nativeScrubSinks;
         private volatile long selectedTaps, skippedReads, rejectedTaps, ownedLoopBlocks, ownedGrainBlocks;
         private float maximumTapError;
         private int tapSink;
@@ -74,9 +77,12 @@ final class NoutNative {
         private int selectedHeads, skippedHeads, ownedGrainHeads;
         private int directHeadMask;
         private long renderedLayerBlocks;
-        private int renderedReaderModes, invalidSources;
+        private int renderedReaderModes, renderedLoopOptions, invalidSources;
 
-        private Session(long handle) { this.handle = handle; }
+        private Session(long handle, NoutWave.Sample[] samples) {
+            this.handle = handle;
+            installedSamples = samples.clone();
+        }
 
         private void packOutputSettings(NoutEffects.Settings settings) {
             System.arraycopy(settings.delay, 0, outputSettings, 0, NoutEngine.COUNT);
@@ -109,6 +115,10 @@ final class NoutNative {
             nativeConfigureBus(handle, outputSettings);
         }
 
+        @Override public void configureSends(int[] delay, int[] reverb) {
+            nativeConfigureSends(handle, delay, reverb);
+        }
+
         @Override public void clearTails() { nativeClearBusTails(handle); }
 
         @Override public int renderBus(float[] heads, int javaHeads, int nativeHeads, int audibleHeads,
@@ -128,10 +138,26 @@ final class NoutNative {
         }
 
         boolean hasRenderedBus(int sink) { return (nativeBusSinks & (1 << sink)) != 0; }
+        boolean hasRenderedScrub(int sink) { return (nativeScrubSinks & (1 << sink)) != 0; }
+        long nativeGrainBlocks() { return ownedGrainBlocks; }
+
 
         @Override public boolean nativeReader(NoutPlayback.Mode mode) {
             return preparedBus && invalidSources == 0 && (mode == NoutPlayback.Mode.PULSAR
                     || mode == NoutPlayback.Mode.WAVESETS || mode == NoutPlayback.Mode.FORMANT);
+        }
+
+        @Override public boolean nativeLoopReader(NoutWave.Sample[] samples) {
+            return preparedBus && invalidSources == 0 && java.util.Arrays.equals(samples, installedSamples);
+        }
+
+        @Override public void renderLoopReader(int head, NoutEngine.Head state, int first, int end,
+                                               int outputFrame, double[] frames, float[] mix) {
+            if (!nativeRenderLoopReader(handle, head, state.stretchReset, first, end, outputFrame,
+                    state.loopOptions, frames, mix, state.scrubFilterL, state.scrubFilterR)) throw new IllegalStateException("Native Loop reader failed");
+            renderedLoopOptions |= 1 << state.loopOptions;
+            nativeReaderSinks |= 1 << tapSink;
+            if (state.touchMix > 0) nativeScrubSinks |= 1 << tapSink;
         }
 
         @Override public long renderReader(int head, NoutEngine.Head state, int first, int end,
@@ -187,14 +213,19 @@ final class NoutNative {
             return nativePrepareSample(sample.pcm, sample.rate, sample.channels, analysis(sample));
         }
 
-        void installSample(int ring, long prepared) {
+        void installSample(int ring, long prepared, NoutWave.Sample source) {
             resetVerification();
-            if (prepared != 0 && nativeInstallPreparedSample(handle, ring, prepared)) invalidSources &= ~(1 << ring);
-            else invalidSources |= 1 << ring;
+            if (prepared != 0 && nativeInstallPreparedSample(handle, ring, prepared)) {
+                installedSamples[ring] = source;
+                invalidSources &= ~(1 << ring);
+            } else invalidSources |= 1 << ring;
         }
 
         void setOutputRate(int rate) {
             if (handle != 0) {
+                // Keep the time between reference reads at least as long as at 48 kHz.
+                recheckInterval = Math.max(RECHECK_INTERVAL, Math.round(RECHECK_INTERVAL * rate / 48_000f));
+                recheckSpacing = Math.max(3, Math.round(3 * rate / 48_000f));
                 resetVerification();
                 nativeSetSessionOutputRate(handle, rate);
             }
@@ -222,8 +253,11 @@ final class NoutNative {
             }
         }
         void setMixer(int head, float level, float pan, boolean muted, boolean solo) {
+            setMixer(head, level, pan, muted, solo, true);
+        }
+        void setMixer(int head, float level, float pan, boolean muted, boolean solo, boolean manual) {
             if (handle != 0) {
-                resetVerification();
+                if (manual) resetVerification(head);
                 nativeSetSessionMixer(handle, head, level, pan, muted, solo);
             }
         }
@@ -239,21 +273,25 @@ final class NoutNative {
                 nativeSetSessionCuePosition(handle, head, phase);
             }
         }
-        void setRate(int head, float rate) {
+        void setRate(int head, float rate) { setRate(head, rate, true); }
+        void setRate(int head, float rate, boolean manual) {
             if (handle != 0) {
-                resetVerification(head);
+                if (manual) resetVerification(head);
                 nativeSetSessionRate(handle, head, rate);
             }
         }
         void setMode(int head, NoutPlayback.Settings settings) {
             if (handle == 0) return;
             resetVerification(head);
-            if (settings.mode == NoutPlayback.Mode.GRAINS) {
+            modulateGrains(head, settings);
+            nativeSetSessionMode(handle, head, settings.mode.ordinal(), settings.loopOptions());
+        }
+        void modulateGrains(int head, NoutPlayback.Settings settings) {
+            if (handle != 0 && settings.mode == NoutPlayback.Mode.GRAINS) {
                 nativeSetSessionGrains(handle, head, settings.size, settings.density,
                         settings.spray, settings.spread, settings.scatter, settings.reverse,
                         (float) Math.pow(2, settings.pitch / 12.0), settings.freeze, settings.grainWindow);
             }
-            nativeSetSessionMode(handle, head, settings.mode.ordinal(), settings.loopOptions());
         }
         void mirrorMove(int index, NoutEngine.Head head, float radius, float phase, boolean activePlayback) {
             if (handle == 0) return;
@@ -272,6 +310,8 @@ final class NoutNative {
         private void resetVerification(int head) {
             verified[head] = readsUntilRecheck[head] = 0;
         }
+
+        void flushCommands() { if (handle != 0) nativeFlushCommands(handle); }
 
         void setTapSink(int sink) { tapSink = sink; }
 
@@ -353,10 +393,10 @@ final class NoutNative {
                 } else if (verified[head] < REQUIRED_MATCHES) {
                     if (++verified[head] == REQUIRED_MATCHES) {
                         // Stagger the reference blocks so dense heads do not all recheck together.
-                        readsUntilRecheck[head] = RECHECK_INTERVAL - 1 - head * 3;
+                        readsUntilRecheck[head] = recheckInterval - 1 - head * recheckSpacing;
                     }
                 } else {
-                    readsUntilRecheck[head] = RECHECK_INTERVAL - 1;
+                    readsUntilRecheck[head] = recheckInterval - 1;
                 }
             } else {
                 readsUntilRecheck[head]--;
@@ -421,7 +461,7 @@ final class NoutNative {
         }
         try {
             long handle = nativeCreateSession(pcm, rates, channels, analysis, 48_000);
-            return handle == 0 ? null : new Session(handle);
+            return handle == 0 ? null : new Session(handle, samples);
         } catch (RuntimeException | LinkageError failure) {
             return null;
         }
@@ -459,6 +499,11 @@ final class NoutNative {
             if (args.length == 0) throw new IllegalArgumentException("Native library path required");
             System.load(args[0]);
         }
+        if (args.length > 1 && args[1].equals("--profile")) {
+            profileLiveGrains(AUDIO_TRACK);
+            profileLiveGrains(OBOE);
+            System.exit(0);
+        }
         int tape = tapeParity();
         int motion = motionParity();
         System.out.println("Paused tape reopen Δ" + tape + "/288 blocks · Motion Δ" + motion);
@@ -469,12 +514,16 @@ final class NoutNative {
         verifyOutputBus();
         verifyLayerReaders();
         verifyPlaybackReaders();
+        verifyLoopOptions();
+        verifyLfoClock();
         verifyTransportFade();
         verifyPauseTails();
         benchmarkWetHeadTaps();
         if (args.length > 1 && args[1].equals("--output")) {
             verifyLiveOutput(AUDIO_TRACK);
             verifyLiveOutput(OBOE);
+            profileLiveGrains(AUDIO_TRACK);
+            profileLiveGrains(OBOE);
             // Android audio clients can leave binder threads attached in app_process.
             System.exit(0);
         }
@@ -499,6 +548,7 @@ final class NoutNative {
             awaitOutput(() -> audio.outputIdle && audio.outputStarts == 1 && audio.oboeActive == oboe,
                     "The selected backend did not warm up while paused");
             int streamStarts = audio.outputStarts;
+            verifyLiveScrub(audio, sink);
             for (NoutPlayback.Mode mode : NoutPlayback.Mode.values()) {
                 NoutPlayback.Settings settings = new NoutPlayback.Settings();
                 settings.mode = mode;
@@ -535,6 +585,21 @@ final class NoutNative {
                 System.out.printf(java.util.Locale.US, "%s via %s with native FX bus at %d Hz · u%d m%d%n", mode,
                         oboe ? "Oboe" : "AudioTrack", audio.outputRate, underruns, misses);
             }
+            NoutPlayback.Settings fitted = new NoutPlayback.Settings();
+            fitted.pitchLock = fitted.fitRings = true;
+            audio.resetPosition(0, .65f, .19f, -.71f);
+            audio.setPlayback(0, fitted);
+            audio.play(true);
+            awaitOutput(() -> audio.hasRenderedNativeReader(sink, NoutPlayback.Mode.LOOP)
+                            && audio.engine.outputPeak > 0,
+                    "Pitch Lock and Fit Rings did not reach the selected native output");
+            if (!audio.error.isEmpty() || audio.oboeActive != oboe || audio.outputStarts != streamStarts) {
+                throw new AssertionError("Pitch Lock and Fit Rings interrupted the selected output: " + audio.error);
+            }
+            audio.play(false);
+            awaitOutput(() -> audio.outputIdle, "Pitch Lock and Fit Rings did not fade to silence");
+            System.out.println("Pitch Lock and Fit Rings via " + (oboe ? "Oboe" : "AudioTrack")
+                    + " · u" + audio.underruns + " m" + audio.deadlineMisses);
             System.out.println((oboe ? "Oboe" : "AudioTrack") + " kept one stream across all play/pause cycles");
             audio.play(true);
             Thread.sleep(150);
@@ -551,6 +616,122 @@ final class NoutNative {
         }
     }
 
+    private static void verifyLiveScrub(NoutAudio audio, int sink) throws InterruptedException {
+        audio.resetPosition(0, .25f, .98f, 1f);
+        audio.move(0, .25f, .98f, true, true, 1, .6f);
+        audio.audition(0, true);
+        awaitOutput(() -> audio.hasRenderedNativeScrub(sink), "Paused tape did not use the native reader");
+        NoutEngine.Head head = audio.engine.heads[0];
+        float start = head.phaseOf(0);
+        awaitScrubDelta(audio, head, start, 1);
+        audio.move(0, .25f, head.phaseOf(0), true, true, 90, -.6f);
+        awaitScrubDelta(audio, head, head.phaseOf(0), -1);
+        audio.move(0, -1, -1, false, false);
+        audio.audition(0, false);
+        awaitOutput(() -> audio.outputIdle, "Paused tape release did not decay");
+        long atRest = head.cursor;
+        Thread.sleep(65);
+        if (head.cursor != atRest || audio.playing) throw new AssertionError("Paused tape motor kept moving");
+        System.out.println("Native paused tape forward/reverse and release via " + (sink == OBOE ? "Oboe" : "AudioTrack"));
+    }
+
+    private static void awaitScrubDelta(NoutAudio audio, NoutEngine.Head head, float start, int direction)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + 500_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (direction * NoutEngine.angleDelta(head.phaseOf(0) - start) > .014f) return;
+            Thread.sleep(5);
+        }
+        throw new AssertionError("Paused tape direction " + direction + ": " + start + " to " + head.phaseOf(0)
+                + ", playback " + audio.playing + ", scrub phase " + head.scrubPhase
+                + ", velocity " + head.scrubVelocity + ", " + audio.error);
+    }
+
+    private static void verifyLfoClock() {
+        NoutLfo clock = new NoutLfo();
+        NoutLfo.Route[] routes = new NoutLfo.Route[NoutLfo.COUNT];
+        NoutControlTarget target = NoutControlTarget.DELAY_SEND;
+        routes[7] = new NoutLfo.Route(0, target, NoutLfo.RATE_STEPS, 100, 0, true);
+        clock.install(routes);
+        clock.advance(1500, 48_000);
+        if (clock.value(0, target, 3) != 50) throw new AssertionError("LFO missed phase zero");
+        clock.advance(0, 48_000);
+        if (clock.value(0, target, 3) != 100) throw new AssertionError("LFO missed the sample-counted peak");
+        clock.advance(2756, 44_100);
+        clock.advance(0, 44_100);
+        if (clock.value(0, target, 3) > .001f) throw new AssertionError("Route change disturbed LFO phase");
+        clock.publish(0, target, clock.value(0, target, 3));
+        if (clock.display(0, target, 3) > .001f) throw new AssertionError("Display missed the applied LFO");
+        clock.configure(7, null);
+        clock.advance(0, 44_100);
+        clock.publish(0, target, clock.value(0, target, 3));
+        if (clock.display(0, target, 3) != 3) throw new AssertionError("Disabling the LFO lost its base");
+        clock.configure(0, new NoutLfo.Route(0, target, 500, 40, 3, false));
+        clock.advance(0, 44_100);
+        if (clock.value(0, target, 3) != 23) throw new AssertionError("BASE did not follow the stored value");
+        System.out.println("Audio-clock LFO · slot 8, AUTO/BASE, sample-rate reopen and base restore verified");
+    }
+
+    private static void profileLiveGrains(int sink) throws InterruptedException {
+        NoutAudio audio = new NoutAudio(NoutWave.demos(), NoutPerformance.THOR);
+        boolean oboe = sink == OBOE;
+        try {
+            if (oboe) audio.toggleOboe();
+            audio.setOutputDb(-18);
+            audio.setEffects(wetEffects(false));
+            audio.command(() -> audio.engine.layers().move(.66f, .61f, false));
+            NoutLfo.Route[] routes = new NoutLfo.Route[NoutLfo.COUNT];
+            for (int head = 0; head < NoutEngine.COUNT; head++) {
+                NoutPlayback.Settings settings = denseGrains(head);
+                audio.resetPosition(head, Math.min(head + .45f, 2.55f), .11f + head * .21f, head % 2 == 0 ? 1 : -.75f);
+                audio.setMixer(head, -16, 0, false, false);
+                audio.setPlayback(head, settings);
+                routes[head] = new NoutLfo.Route(head, NoutControlTarget.GRAIN_SIZE, 482 + head * 35, 28, head % 2, true);
+            }
+            routes[4] = new NoutLfo.Route(0, NoutControlTarget.PAN, 542, 88, 0, false);
+            routes[5] = new NoutLfo.Route(1, NoutControlTarget.LEVEL, 502, 32, 1, false);
+            routes[6] = new NoutLfo.Route(2, NoutControlTarget.DELAY_SEND, 525, 68, 0, true);
+            routes[7] = new NoutLfo.Route(3, NoutControlTarget.REVERB_SEND, 528, 71, 1, true);
+            audio.play(true);
+            awaitOutput(() -> audio.active && audio.engine.outputPeak > 0, "Dense Grains did not start");
+            Thread.sleep(1700);
+            NoutRenderProfile baseline = new NoutRenderProfile(450);
+            audio.profile(baseline);
+            long baselineEnd = System.nanoTime() + 8_000_000_000L;
+            while (!baseline.complete() && System.nanoTime() < baselineEnd) Thread.sleep(25);
+            if (!baseline.complete()) throw new AssertionError("Dense Grains baseline did not complete");
+            System.out.println("Four wet Grains via " + (oboe ? "Oboe" : "AudioTrack") + " · " + baseline.summary());
+            audio.installLfos(routes);
+            Thread.sleep(1300);
+            long nativeBefore = audio.nativeGrainBlocks();
+            int xrunsBefore = audio.underruns, lateBefore = audio.deadlineMisses;
+            NoutRenderProfile profile = new NoutRenderProfile(900);
+            audio.profile(profile);
+            float min = 120, max = 0;
+            long end = System.nanoTime() + 12_000_000_000L;
+            while (!profile.complete() && System.nanoTime() < end) {
+                float size = audio.liveControl(0, NoutControlTarget.GRAIN_SIZE, 120);
+                min = Math.min(min, size);
+                max = Math.max(max, size);
+                Thread.sleep(21);
+            }
+            long nativeBlocks = audio.nativeGrainBlocks() - nativeBefore;
+            if (!profile.complete() || max - min < 15 || nativeBlocks < 1800
+                    || audio.oboeActive != oboe || !audio.error.isEmpty()) {
+                throw new AssertionError("Dense Grains profile incomplete: size " + min + "–" + max
+                        + " native heads " + nativeBlocks + " " + audio.error);
+            }
+            double deadline = NoutEngine.BLOCK * 1000.0 / audio.outputRate;
+            System.out.printf(java.util.Locale.US, "Four wet Grains + 8 LFOs via %s · %s · %.1f%% deadline"
+                            + " · %d native head blocks · u%d m%d%n",
+                    oboe ? "Oboe" : "AudioTrack", profile.summary(), 100 * profile.totalAt(99) / deadline,
+                    nativeBlocks, audio.underruns - xrunsBefore, audio.deadlineMisses - lateBefore);
+        } finally {
+            audio.close();
+            if (!audio.awaitClosed(1000)) throw new AssertionError("Profiling worker did not close");
+        }
+    }
+
     private static void awaitOutput(java.util.function.BooleanSupplier ready, String failure)
             throws InterruptedException {
         long deadline = System.nanoTime() + 1_500_000_000L;
@@ -563,6 +744,11 @@ final class NoutNative {
     }
 
     private static void applyWetEffects(NoutEngine engine, boolean shortTail) {
+        engine.setEffects(wetEffects(shortTail));
+        engine.layers().move(.66f, .61f, false);
+    }
+
+    private static NoutEffects.Settings wetEffects(boolean shortTail) {
         NoutEffects.Settings effects = new NoutEffects.Settings();
         effects.delayField = true;
         effects.delaySpread = 85;
@@ -579,22 +765,27 @@ final class NoutNative {
             effects.delay[head] = 74;
             effects.reverb[head] = 62;
         }
-        engine.setEffects(effects);
-        engine.layers().move(.66f, .61f, false);
+        return effects;
+    }
+
+    private static NoutPlayback.Settings denseGrains(int head) {
+        NoutPlayback.Settings settings = new NoutPlayback.Settings();
+        settings.mode = NoutPlayback.Mode.GRAINS;
+        settings.size = 120;
+        settings.density = 240;
+        settings.pitch = head * 5 - 7;
+        settings.spray = 20;
+        settings.spread = 100;
+        settings.scatter = 100;
+        settings.reverse = 50;
+        return settings;
     }
 
     private static void setupWetHeads(NoutEngine engine, Session session, boolean mixed) {
         for (int head = 0; head < NoutEngine.COUNT; head++) {
-            NoutPlayback.Settings settings = new NoutPlayback.Settings();
-            settings.mode = !mixed || head == 1 || head == 2 ? NoutPlayback.Mode.GRAINS
-                    : head == 0 ? NoutPlayback.Mode.LOOP : NoutPlayback.Mode.PULSAR;
-            settings.size = 120;
-            settings.density = 240;
-            settings.pitch = head * 5 - 7;
-            settings.spray = 20;
-            settings.spread = 100;
-            settings.scatter = 100;
-            settings.reverse = 50;
+            NoutPlayback.Settings settings = denseGrains(head);
+            if (mixed && head == 0) settings.mode = NoutPlayback.Mode.LOOP;
+            if (mixed && head == 3) settings.mode = NoutPlayback.Mode.PULSAR;
             float radius = head + .45f < NoutEngine.COUNT - 1 ? head + .45f : 2.55f;
             float phase = .11f + head * .21f;
             float rate = (head & 1) == 0 ? 1f : -.75f;
@@ -646,13 +837,13 @@ final class NoutNative {
                         break;
                     case 165:
                         rejectedBefore = session.rejectedTaps;
-                        session.installSample(1, session.prepareSample(bogus));
+                        session.installSample(1, session.prepareSample(bogus), bogus);
                         break;
                     case 215:
                         if (session.rejectedTaps <= rejectedBefore) {
                             throw new AssertionError("Different native ring PCM was not rejected");
                         }
-                        session.installSample(1, session.prepareSample(original));
+                        session.installSample(1, session.prepareSample(original), original);
                         break;
                     case 260:
                         reference.setMotion(0, motion, false);
@@ -1065,7 +1256,7 @@ final class NoutNative {
                 } else if (block == 280) {
                     reference.updateSample(2, samples[0]);
                     hybrid.updateSample(2, samples[0]);
-                    session.installSample(2, session.prepareSample(samples[0]));
+                    session.installSample(2, session.prepareSample(samples[0]), samples[0]);
                 } else if (block == 510) {
                     reference.prepare(44_100);
                     hybrid.prepare(44_100);
@@ -1090,6 +1281,103 @@ final class NoutNative {
                         + ", visual mismatch at " + visualDifference + ", modes=" + session.renderedReaderModes);
             }
             System.out.println("Wavesets, Formant and Pulsar Δ" + maximum + "/620 blocks · controls, visuals and samples");
+        }
+    }
+
+    private static void verifyLoopOptions() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        short[] mono = new short[15_137];
+        for (int i = 0; i < mono.length; i++) {
+            mono[i] = (short) (Math.sin(i * .13) * 6900 + Math.cos(i * .021) * 2900);
+        }
+        samples[1] = new NoutWave.Sample(mono, 32_000, 1);
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Native Loop options unavailable");
+            session.allowHeadTaps = false;
+            NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+            NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+            NoutEngine[] engines = {reference, hybrid};
+            NoutPlayback.Settings[] options = new NoutPlayback.Settings[NoutEngine.COUNT];
+            for (int head = 0; head < options.length; head++) {
+                NoutPlayback.Settings settings = options[head] = new NoutPlayback.Settings();
+                settings.pitchLock = head != 1;
+                settings.fitRings = head != 0;
+                for (NoutEngine engine : engines) {
+                    engine.setPlayback(head, settings);
+                    engine.resetPosition(head, (head + .4f) % 3, .09f + head * .27f, head == 1 ? -1.4f : .63f);
+                    engine.setMixer(head, -15, head * 28 - 44, false, false);
+                }
+            }
+            for (NoutEngine engine : engines) {
+                engine.setLoopSeam(18, 45);
+                applyWetEffects(engine);
+                engine.setOutputDb(-6);
+                engine.prepare(48_000);
+            }
+            session.prepare(48_000, hybrid.heads);
+            short[] expected = new short[Session.HEAD_SAMPLES];
+            short[] actual = new short[expected.length];
+            int maximum = 0, peak = 0;
+            long[] elapsed = new long[480];
+            for (int block = 0; block < elapsed.length; block++) {
+                boolean playing = block < 247 || block >= 280;
+                boolean bareScrub = block >= 237 && block < 245;
+                boolean scrub = block >= 166 && block < 183 || block >= 251 && block < 274;
+                int scrubHead = bareScrub ? 3 : 2;
+                for (NoutEngine engine : engines) {
+                    if (block == 47) engine.setRate(0, -.83f);
+                    if (block == 76) engine.setRate(2, 1f);
+                    if (block == 101) engine.setRate(1, 0f);
+                    if (block == 121) {
+                        engine.setRate(1, .91f);
+                        engine.seekHead(1, 1.6f, .995f, true);
+                    }
+                    if (block == 144) {
+                        engine.matchSource(1, true);
+                        engine.setLoopSeam(0, 10);
+                    }
+                    if (scrub || bareScrub) {
+                        float phase = .96f + (block % 18) * .013f;
+                        engine.move(scrubHead, 2.37f, (float) NoutEngine.wrap(phase), true, true, playing,
+                                block * 5L, bareScrub ? Float.NaN : block < 260 ? .34f : -.31f);
+                    }
+                    if (block == 183 || block == 274) engine.move(2, -1, -1, false, false, playing);
+                    if (block == 245) engine.move(3, -1, -1, false, false, playing);
+                    if (block == 205) engine.updateSample(2, samples[1]);
+                    if (block == 233) engine.setPlayback(3, new NoutPlayback.Settings());
+                    if (block == 302) engine.setPlayback(3, options[3]);
+                    if (block == 337) engine.setLoopSeam(25, 62);
+                    if (block == 373) engine.prepare(44_100);
+                }
+                if (block == 205) session.installSample(2, session.prepareSample(samples[1]), samples[1]);
+                if (block == 373) session.prepare(44_100, hybrid.heads);
+                int touched = scrub || bareScrub ? 1 << scrubHead : 0;
+                reference.render(expected, playing, touched);
+                long start = System.nanoTime();
+                hybrid.render(actual, playing, touched, session);
+                elapsed[block] = System.nanoTime() - start;
+                for (int sample = 0; sample < actual.length; sample++) {
+                    int difference = Math.abs(expected[sample] - actual[sample]);
+                    if (difference > 1) {
+                        throw new AssertionError("Native Loop options Δ" + difference + " at block " + block
+                                + " sample " + sample + " expected " + expected[sample] + " got " + actual[sample]);
+                    }
+                    maximum = Math.max(maximum, difference);
+                    peak = Math.max(peak, Math.abs(actual[sample]));
+                }
+                for (int head = 0; head < options.length; head++) {
+                    if (reference.heads[head].cursor != hybrid.heads[head].cursor) {
+                        throw new AssertionError("Native Loop options moved the cursor at block " + block + " head " + head);
+                    }
+                }
+            }
+            if (session.renderedLoopOptions != 0b1111 || peak < 100) {
+                throw new AssertionError("Missing audible native Loop option combinations: " + session.renderedLoopOptions);
+            }
+            java.util.Arrays.sort(elapsed);
+            System.out.printf(java.util.Locale.US,
+                    "Pitch Lock and Fit Rings Δ%d/%d blocks · rate, cue, tape, sample and route changes · p99 %.3f ms%n",
+                    maximum, elapsed.length, elapsed[elapsed.length * 99 / 100] / 1_000_000.0);
         }
     }
 
@@ -1400,6 +1688,9 @@ final class NoutNative {
 
     private static native String nativeProbe();
     private static native boolean nativeFadeTransport(short[] pcm, int position, int direction, int frames);
+    private static native boolean nativeRenderLoopReader(long session, int head, int reset, int first,
+                                                         int end, int outputFrame, int loopOptions,
+                                                         double[] frames, float[] mix, float[] scrubLeft, float[] scrubRight);
     private static native long nativeRenderReader(long session, int head, int mode, int reset, int first, int end,
                                                    double[] frames, double[] phase, int[] options, float[] settings,
                                                    float[] gain, float[] step, double overlap, float[] mix);
@@ -1413,8 +1704,10 @@ final class NoutNative {
                                                     Object[][] analysis, int outputRate);
     private static native long nativePrepareSample(short[] pcm, int rate, int channels, Object[] analysis);
     private static native boolean nativeInstallPreparedSample(long session, int ring, long sample);
+    private static native void nativeFlushCommands(long session);
     private static native void nativeCloseSession(long session);
     private static native boolean nativePrepareBus(long session, int rate, int[] settings, float gain);
+    private static native void nativeConfigureSends(long session, int[] delay, int[] reverb);
     private static native void nativeConfigureBus(long session, int[] settings);
     private static native void nativeClearBusTails(long session);
     private static native int nativeRenderBus(long session, float[] heads, int javaHeads, int nativeHeads,

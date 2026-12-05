@@ -22,14 +22,15 @@ final class NoutThorController {
     private boolean clicking;
     private boolean leftSuppressed, rightSuppressed, framePosted;
     private int gestureHead = -1, hatX, hatY, lastDpad;
-    private long frameTime, lastDpadTime;
+    private long frameTime, headTime, lastDpadTime;
     private float radius, phase, leftX, leftY, rightX, rightY;
     private final Runnable frame = () -> {
         framePosted = false;
         long now = SystemClock.uptimeMillis();
         float seconds = frameTime == 0 ? 0 : Math.min(.032f, Math.max(0, now - frameTime) * .001f);
         frameTime = now;
-        advance(now, seconds);
+        advanceHead(now, leftX, leftY);
+        advanceLayers(now, seconds);
         boolean headReleasePending = headGesture && headGate.pendingRelease(false);
         if (leftX != 0 || leftY != 0 || rightX != 0 || rightY != 0 || headReleasePending) postFrame();
         else frameTime = 0;
@@ -114,8 +115,10 @@ final class NoutThorController {
         int nextHatY = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
         long time = event.getEventTime();
         captureControls.motion(rawLeftX, rawLeftY, rawRightX, rawRightY, nextHatX, nextHatY, time);
-        leftX = shape(rawLeftX);
-        leftY = shape(rawLeftY);
+        float nextLeftX = shape(rawLeftX), nextLeftY = shape(rawLeftY);
+        if (nextLeftX != leftX || nextLeftY != leftY) {
+            advanceHead(SystemClock.uptimeMillis(), nextLeftX, nextLeftY);
+        }
         rightX = shape(rawRightX);
         rightY = shape(rawRightY);
         updateHat(time, nextHatX, nextHatY);
@@ -137,7 +140,7 @@ final class NoutThorController {
         gestureHead = -1;
         hatX = hatY = lastDpad = 0;
         leftX = leftY = rightX = rightY = 0;
-        frameTime = 0;
+        frameTime = headTime = 0;
         headGate.reset();
     }
 
@@ -173,7 +176,17 @@ final class NoutThorController {
         owner.getWindow().getDecorView().postOnAnimation(frame);
     }
 
-    private void advance(long time, float seconds) {
+    private void advanceHead(long time, float nextX, float nextY) {
+        // Integrate the previous stick position up to this event. The new velocity
+        // goes to the audio thread immediately, including on the first deflection.
+        if (headGesture && !leftSuppressed) {
+            float seconds = Math.min(.032f, Math.max(0, time - headTime) * .001f);
+            radius = Math.max(0, Math.min(3, radius - leftY * RING_SPEED * seconds));
+            phase = wrap(phase + leftX * PHASE_SPEED * seconds);
+        }
+        headTime = time;
+        leftX = nextX;
+        leftY = nextY;
         boolean left = leftX != 0 || leftY != 0;
         if (leftSuppressed) {
             if (!left) leftSuppressed = false;
@@ -183,9 +196,7 @@ final class NoutThorController {
         if (headGesture) {
             NoutJoystickGate.Decision gate = headGate.update(left,
                     owner.controllerHeadRecording(), false, time);
-            if (seconds > 0 && left) {
-                radius = Math.max(0, Math.min(3, radius - leftY * RING_SPEED * seconds));
-                phase = wrap(phase + leftX * PHASE_SPEED * seconds);
+            if (left) {
                 owner.controllerMoveHead(gestureHead, radius, phase, leftX * PHASE_SPEED, time);
             } else if (gate == NoutJoystickGate.Decision.ENTERED_NEUTRAL) {
                 // Stop the platter immediately, but keep the gesture alive long
@@ -194,7 +205,9 @@ final class NoutThorController {
             }
             if (gate == NoutJoystickGate.Decision.RELEASE) finishHead(false, time);
         }
+    }
 
+    private void advanceLayers(long time, float seconds) {
         boolean right = rightX != 0 || rightY != 0;
         if (rightSuppressed) {
             if (!right) rightSuppressed = false;

@@ -17,7 +17,6 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.util.Locale;
-import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 
@@ -37,9 +36,15 @@ final class NoutPanels extends LinearLayout {
     private final Button[] tabs = new Button[TABS.length];
     private final Button[] engineChoices = new Button[ENGINES.length];
     private final NoutPlayback.Settings[] settings = new NoutPlayback.Settings[NoutEngine.COUNT];
+    private final NoutPlayback.Settings preview = new NoutPlayback.Settings();
+    private final NoutControlPanel automation;
+    private final Control[] levelFaders = new Control[NoutEngine.COUNT], panFaders = new Control[NoutEngine.COUNT];
+    private final Control[] engineFaders = new Control[NoutControlTarget.ALL.length];
     private final Button[] headSelect = new Button[NoutEngine.COUNT];
     private final Button[] muteButtons = new Button[NoutEngine.COUNT], soloButtons = new Button[NoutEngine.COUNT];
     private final int[] levels = new int[NoutEngine.COUNT], pans = new int[NoutEngine.COUNT];
+    private final int[] zoneSends = new int[NoutEngine.COUNT];
+    private final Control[][] sendFaders = new Control[3][NoutEngine.COUNT];
     private final boolean[] muted = new boolean[NoutEngine.COUNT], solo = new boolean[NoutEngine.COUNT];
     private final LinearLayout loopPage, grainsPage, wavesPage, formantPage, pulsarPage;
     private final LinearLayout[] engineDetails = new LinearLayout[ENGINES.length];
@@ -50,13 +55,8 @@ final class NoutPanels extends LinearLayout {
     private final Button pitchLock, fitRings;
     private final Button freeze;
     private final NoutDropdown grainWindow;
-    private final Control size, density, spray, pitch, spread, scatter, reverse;
-    private final Control waveGroup, waveRepeats, waveStride, waveDepth;
     private final NoutDropdown waveAdvance, waveOrder, waveProcess, waveDetail;
     private final Button formantFreeze;
-    private final Control formantPitch, formantShift, formantLock, formantNote;
-    private final Control formantSmooth, formantRough, formantSub;
-    private final Control pulseRate, pulseForm, pulseSize, pulseSkew, pulseOmit, pulseJitter, pulseSpray, pulseReverse;
     private final NoutDropdown pulseWindow, pulseBurst;
     private final Button pulseHold;
     private int joinMs, seamDuck;
@@ -77,6 +77,13 @@ final class NoutPanels extends LinearLayout {
         this.owner = owner;
         this.prefs = prefs;
         boolean thor = owner.thorBuild();
+        automation = thor ? new NoutControlPanel(owner, prefs, new NoutControlPanel.Listener() {
+            @Override public void midi(int head, NoutControlTarget parameter, int value) {
+                applyMidi(head, parameter, value);
+            }
+
+            @Override public void displayLfos() { refreshAutomationValues(); }
+        }) : null;
         setOrientation(VERTICAL);
         setBackgroundColor(NoutActivity.PANEL);
         int inset = owner.dp(NoutActivity.SIDEBAR_INSET_DP);
@@ -106,7 +113,7 @@ final class NoutPanels extends LinearLayout {
 
         LinearLayout mixerHeads = thor ? owner.column() : mixer;
         LinearLayout mixerOutput = thor ? owner.column() : mixer;
-        if (thor) new PanelTabs(mixer, new String[]{"Heads", "Output"}, mixerHeads, mixerOutput);
+        if (thor) new PanelTabs(mixer, new String[]{"Heads", "Output", "Controls"}, mixerHeads, mixerOutput, automation);
         else owner.addSectionHeading(mixerHeads, "HEADS");
         for (int index = 0; index < NoutEngine.COUNT; index++) {
             load(index);
@@ -185,37 +192,23 @@ final class NoutPanels extends LinearLayout {
         grainsPage = owner.column();
         engineControls.addView(grainsPage);
         LinearLayout envelope = faderRow(grainsPage);
-        size = new Control(faderColumn(envelope), "Size", "Grain size", 24, 120, value -> value + " ms", value -> {
-            selectedSettings().size = value;
-            updateEngine();
-        });
-        density = new Control(faderColumn(envelope), "Density", "Grain density", 4, owner.maxGrainDensity(), value -> value + "/s", value -> {
-            selectedSettings().density = value;
-            updateEngine();
-        });
+        engineFader(faderColumn(envelope), "Size", NoutControlTarget.GRAIN_SIZE,
+                value -> value + " ms");
+        engineFader(faderColumn(envelope), "Density", NoutControlTarget.GRAIN_DENSITY,
+                value -> value + "/s");
         LinearLayout timing = faderRow(grainsPage);
-        spray = new Control(faderColumn(timing), "Spray", "Grain position spray", 0, 20, value -> value + "%", value -> {
-            selectedSettings().spray = value;
-            updateEngine();
-        });
-        scatter = new Control(faderColumn(timing), "Timing scatter", "Grain timing scatter", 0, 100, value -> value + "%", value -> {
-            selectedSettings().scatter = value;
-            updateEngine();
-        });
+        engineFader(faderColumn(timing), "Spray", NoutControlTarget.GRAIN_SPRAY,
+                value -> value + "%");
+        engineFader(faderColumn(timing), "Timing scatter", NoutControlTarget.GRAIN_SCATTER,
+                value -> value + "%");
         LinearLayout grainTone = engineDetail(NoutPlayback.Mode.GRAINS, grainsPage, engineMore);
         LinearLayout tone = faderRow(grainTone);
-        pitch = new Control(faderColumn(tone), "Pitch", "Grain pitch", -24, 24, value -> value + " st", value -> {
-            selectedSettings().pitch = value;
-            updateEngine();
-        });
-        reverse = new Control(faderColumn(tone), "Reverse chance", "Grain reverse chance", 0, 100, value -> value + "%", value -> {
-            selectedSettings().reverse = value;
-            updateEngine();
-        });
-        spread = new Control(grainTone, "Stereo spread", "Grain stereo spread", 0, 100, value -> value + "%", value -> {
-            selectedSettings().spread = value;
-            updateEngine();
-        });
+        engineFader(faderColumn(tone), "Pitch", NoutControlTarget.GRAIN_PITCH,
+                value -> value + " st");
+        engineFader(faderColumn(tone), "Reverse chance", NoutControlTarget.GRAIN_REVERSE,
+                value -> value + "%");
+        engineFader(grainTone, "Stereo spread", NoutControlTarget.GRAIN_SPREAD,
+                value -> value + "%");
         freeze = owner.button("Freeze", () -> {
             selectedSettings().freeze = !selectedSettings().freeze;
             updateEngine();
@@ -225,18 +218,15 @@ final class NoutPanels extends LinearLayout {
         wavesPage = owner.column();
         engineControls.addView(wavesPage);
         LinearLayout group = faderRow(wavesPage);
-        waveGroup = new Control(faderColumn(group), "Group", "Waveset group", 0, 5,
-                value -> (1 << value) + (value == 0 ? " cycle" : " cycles"), value -> {
-                    selectedSettings().waveGroup = value;
-                    updateEngine();
-                });
-        waveRepeats = new Control(faderColumn(group), "Repeats", "Waveset repeats", 1, 16, String::valueOf,
-                value -> { selectedSettings().waveRepeats = value; updateEngine(); });
+        engineFader(faderColumn(group), "Group", NoutControlTarget.WAVE_GROUP,
+                value -> (1 << value) + (value == 0 ? " cycle" : " cycles"));
+        engineFader(faderColumn(group), "Repeats", NoutControlTarget.WAVE_REPEATS,
+                String::valueOf);
         LinearLayout timingWaves = faderRow(wavesPage);
-        waveStride = new Control(faderColumn(timingWaves), "Stride", "Waveset stride", 1, 16, String::valueOf,
-                value -> { selectedSettings().waveStride = value; updateEngine(); });
-        waveDepth = new Control(faderColumn(timingWaves), "Depth", "Waveset process depth", 0, 100,
-                value -> value + "%", value -> { selectedSettings().waveDepth = value; updateEngine(); });
+        engineFader(faderColumn(timingWaves), "Stride", NoutControlTarget.WAVE_STRIDE,
+                String::valueOf);
+        engineFader(faderColumn(timingWaves), "Depth", NoutControlTarget.WAVE_DEPTH,
+                value -> value + "%");
         LinearLayout waveProcessing = engineDetail(NoutPlayback.Mode.WAVESETS, wavesPage, engineMore);
         LinearLayout timingChoices = faderRow(waveProcessing);
         waveAdvance = waveChoice(timingChoices, "Advance", NoutWavesets.ADVANCE,
@@ -251,24 +241,23 @@ final class NoutPanels extends LinearLayout {
         formantPage = owner.column();
         engineControls.addView(formantPage);
         LinearLayout transpose = faderRow(formantPage);
-        formantPitch = new Control(faderColumn(transpose), "Pitch", "Formant pitch", -24, 24,
-                value -> value + " st", value -> { selectedSettings().formantPitch = value; updateEngine(); });
-        formantShift = new Control(faderColumn(transpose), "Formant shift", "Formant shift", -24, 24,
-                value -> value + " st", value -> { selectedSettings().formantShift = value; updateEngine(); });
+        engineFader(faderColumn(transpose), "Pitch", NoutControlTarget.FORMANT_PITCH,
+                value -> value + " st");
+        engineFader(faderColumn(transpose), "Formant shift", NoutControlTarget.FORMANT_SHIFT,
+                value -> value + " st");
         LinearLayout lock = faderRow(formantPage);
-        formantLock = new Control(faderColumn(lock), "Pitch lock", "Formant pitch lock", 0, 100,
-                value -> value + "%", value -> { selectedSettings().formantTune = value; updateEngine(); });
-        formantNote = new Control(faderColumn(lock), "Target note", "Formant target note", 36, 84,
-                value -> NOTES[value % 12] + (value / 12 - 1),
-                value -> { selectedSettings().formantNote = value; updateEngine(); });
+        engineFader(faderColumn(lock), "Pitch lock", NoutControlTarget.FORMANT_TUNE,
+                value -> value + "%");
+        engineFader(faderColumn(lock), "Target note", NoutControlTarget.FORMANT_NOTE,
+                value -> NOTES[value % 12] + (value / 12 - 1));
         LinearLayout formantTexture = engineDetail(NoutPlayback.Mode.FORMANT, formantPage, engineMore);
         LinearLayout articulation = faderRow(formantTexture);
-        formantRough = new Control(faderColumn(articulation), "Roughness", "Formant roughness", 0, 100,
-                value -> value + "%", value -> { selectedSettings().formantRough = value; updateEngine(); });
-        formantSub = new Control(faderColumn(articulation), "Subharmonic", "Formant subharmonic", 0, 100,
-                value -> value + "%", value -> { selectedSettings().formantSub = value; updateEngine(); });
-        formantSmooth = new Control(formantTexture, "Smoothing", "Formant smoothing", 5, 200,
-                value -> value + " ms", value -> { selectedSettings().formantSmooth = value; updateEngine(); });
+        engineFader(faderColumn(articulation), "Roughness", NoutControlTarget.FORMANT_ROUGH,
+                value -> value + "%");
+        engineFader(faderColumn(articulation), "Subharmonic", NoutControlTarget.FORMANT_SUB,
+                value -> value + "%");
+        engineFader(formantTexture, "Smoothing", NoutControlTarget.FORMANT_SMOOTH,
+                value -> value + " ms");
         formantFreeze = owner.button("Freeze", () -> {
             NoutPlayback.Settings config = selectedSettings();
             config.formantFreeze = !config.formantFreeze;
@@ -281,26 +270,26 @@ final class NoutPanels extends LinearLayout {
         pulsarPage = owner.column();
         engineControls.addView(pulsarPage);
         LinearLayout clock = faderRow(pulsarPage);
-        pulseRate = new Control(faderColumn(clock), "Pulse rate", "Pulsar emission rate", 0, NoutPulsar.SLIDER_STEPS,
-                value -> pulseValue(NoutPulsar.rate(value), "Hz"), value -> { pulsarControls().rate = value; updateEngine(); });
-        pulseForm = new Control(faderColumn(clock), "Form", "Pulsar form frequency", 0, NoutPulsar.SLIDER_STEPS,
-                value -> pulseValue(NoutPulsar.form(value), "Hz"), value -> { pulsarControls().form = value; updateEngine(); });
+        engineFader(faderColumn(clock), "Pulse rate", NoutControlTarget.PULSE_RATE,
+                value -> pulseValue(NoutPulsar.rate(value), "Hz"));
+        engineFader(faderColumn(clock), "Form", NoutControlTarget.PULSE_FORM,
+                value -> pulseValue(NoutPulsar.form(value), "Hz"));
         LinearLayout shape = faderRow(pulsarPage);
-        pulseSize = new Control(faderColumn(shape), "Size", "Pulsar source fragment size", 0, NoutPulsar.SLIDER_STEPS,
-                value -> pulseValue(NoutPulsar.size(value), "ms"), value -> { pulsarControls().size = value; updateEngine(); });
-        pulseSkew = new Control(faderColumn(shape), "Skew", "Pulsar window skew", 0, 100, value -> value + "%",
-                value -> { pulsarControls().skew = value; updateEngine(); });
+        engineFader(faderColumn(shape), "Size", NoutControlTarget.PULSE_SIZE,
+                value -> pulseValue(NoutPulsar.size(value), "ms"));
+        engineFader(faderColumn(shape), "Skew", NoutControlTarget.PULSE_SKEW,
+                value -> value + "%");
         LinearLayout pulseVariation = engineDetail(NoutPlayback.Mode.PULSAR, pulsarPage, engineMore);
         LinearLayout variation = faderRow(pulseVariation);
-        pulseOmit = new Control(faderColumn(variation), "Omit", "Pulsar omit chance", 0, 100, value -> value + "%",
-                value -> { pulsarControls().omit = value; updateEngine(); });
-        pulseJitter = new Control(faderColumn(variation), "Jitter", "Pulsar timing jitter", 0, 100, value -> value + "%",
-                value -> { pulsarControls().jitter = value; updateEngine(); });
+        engineFader(faderColumn(variation), "Omit", NoutControlTarget.PULSE_OMIT,
+                value -> value + "%");
+        engineFader(faderColumn(variation), "Jitter", NoutControlTarget.PULSE_JITTER,
+                value -> value + "%");
         LinearLayout sources = faderRow(pulseVariation);
-        pulseSpray = new Control(faderColumn(sources), "Spray", "Pulsar source spray", 0, 100, value -> value + "%",
-                value -> { pulsarControls().spray = value; updateEngine(); });
-        pulseReverse = new Control(faderColumn(sources), "Reverse", "Pulsar reverse chance", 0, 100, value -> value + "%",
-                value -> { pulsarControls().reverse = value; updateEngine(); });
+        engineFader(faderColumn(sources), "Spray", NoutControlTarget.PULSE_SPRAY,
+                value -> value + "%");
+        engineFader(faderColumn(sources), "Reverse", NoutControlTarget.PULSE_REVERSE,
+                value -> value + "%");
         LinearLayout options = owner.row();
         pulseBurst = engineChoice("Pulsar burst", NoutPulsar.BURSTS, value -> pulsarControls().burst = value);
         pulseHold = owner.button("Source hold", () -> {
@@ -357,9 +346,8 @@ final class NoutPanels extends LinearLayout {
             effectTabs[i] = owner.selectionButton(i == LAYERS ? zoneLabel : EFFECTS[i], () -> activateEffect(page));
             owner.distribute(strips, effectTabs[i]);
         }
-        NoutLayerEffects layers = owner.audio.engine.layers();
-        LinearLayout layerSends = buildSends(zoneLabel, "layersSend", 100, (head, value) ->
-                owner.audio.command(() -> layers.setAmount(head, value * .01f)));
+        LinearLayout layerSends = buildSends(zoneLabel, NoutControlTarget.ZONE_SEND, 100);
+        for (int head = 0; head < NoutEngine.COUNT; head++) sendZoneAmount(head);
         layersPanel = new NoutLayersPanel(owner, prefs, thor ? null : layerSends, this::showLayerSettings);
         for (int i = 0; i < NoutLayerPatch.COUNT; i++) {
             NoutLayerPatch.Effect fallback = NoutLayerPatch.DEFAULTS[i];
@@ -374,8 +362,8 @@ final class NoutPanels extends LinearLayout {
             root.addView(effectPages[i], page);
         }
         LinearLayout delay = effectPages[DELAY], room = effectPages[REVERB];
-        LinearLayout delaySends = buildSends("Delay", "fxDelaySend", 0, (head, value) -> effectSettings.delay[head] = value);
-        LinearLayout reverbSends = buildSends("Reverb", "fxReverbSend", 0, (head, value) -> effectSettings.reverb[head] = value);
+        LinearLayout delaySends = buildSends("Delay", NoutControlTarget.DELAY_SEND, 0);
+        LinearLayout reverbSends = buildSends("Reverb", NoutControlTarget.REVERB_SEND, 0);
         if (thor) {
             LinearLayout sends = effectPages[SENDS];
             owner.addSectionHeading(sends, zoneLabel.toUpperCase(Locale.ROOT));
@@ -442,15 +430,55 @@ final class NoutPanels extends LinearLayout {
         sendEffects();
     }
 
-    private LinearLayout buildSends(String bus, String key, int fallback, BiConsumer<Integer, Integer> change) {
+    private LinearLayout buildSends(String bus, NoutControlTarget parameter, int fallback) {
         LinearLayout sends = owner.row();
+        int[] values = baseSends(parameter);
         for (int head = 0; head < NoutEngine.COUNT; head++) {
             final int index = head;
             String name = headName(head);
-            percent(faderColumn(sends), name, name + " " + bus + " send", key + head, 100,
-                    fallback, value -> change.accept(index, value));
+            values[head] = parameter.limit(prefs.getInt(sendKey(parameter, head), fallback));
+            Control control = new Control(faderColumn(sends), name, name + " " + bus + " send", 0, 100,
+                    value -> value + "%", value -> setSend(index, parameter, value));
+            sendFaders[parameter.sendIndex()][head] = control;
+            control.set(values[head]);
         }
         return sends;
+    }
+
+    private int[] baseSends(NoutControlTarget parameter) {
+        switch (parameter) {
+            case ZONE_SEND: return zoneSends;
+            case DELAY_SEND: return effectSettings.delay;
+            case REVERB_SEND: return effectSettings.reverb;
+            default: throw new IllegalArgumentException("Not an FX send");
+        }
+    }
+
+    private static String sendKey(NoutControlTarget parameter, int head) {
+        switch (parameter) {
+            case ZONE_SEND: return "layersSend" + head;
+            case DELAY_SEND: return "fxDelaySend" + head;
+            case REVERB_SEND: return "fxReverbSend" + head;
+            default: throw new IllegalArgumentException("Not an FX send");
+        }
+    }
+
+    private void setSend(int head, NoutControlTarget parameter, int value) {
+        int[] values = baseSends(parameter);
+        if (values[head] == value) return;
+        values[head] = value;
+        prefs.edit().putInt(sendKey(parameter, head), value).apply();
+        if (parameter == NoutControlTarget.ZONE_SEND) sendZoneAmount(head);
+        else sendEffects();
+    }
+
+    private void sendZoneAmount(int head) {
+        owner.audio.setZoneSend(head, zoneSends[head]);
+        showSend(head, NoutControlTarget.ZONE_SEND, zoneSends[head]);
+    }
+
+    private void showSend(int head, NoutControlTarget parameter, int base) {
+        sendFaders[parameter.sendIndex()][head].show(base, displayedValue(head, parameter, base));
     }
 
     private NoutLayerPatch.Corner readLayerCorner(int index, NoutLayerPatch.Effect effect) {
@@ -639,8 +667,23 @@ final class NoutPanels extends LinearLayout {
     }
 
     private void sendEffects() {
-        NoutEffects.Settings settings = new NoutEffects.Settings(effectSettings);
-        owner.audio.command(() -> owner.audio.engine.setEffects(settings));
+        owner.audio.setEffects(new NoutEffects.Settings(effectSettings));
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            showSend(head, NoutControlTarget.DELAY_SEND, effectSettings.delay[head]);
+            showSend(head, NoutControlTarget.REVERB_SEND, effectSettings.reverb[head]);
+        }
+    }
+
+    void refreshAutomationValues() {
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            showMixer(head);
+            showSend(head, NoutControlTarget.ZONE_SEND, zoneSends[head]);
+            showSend(head, NoutControlTarget.DELAY_SEND, effectSettings.delay[head]);
+            showSend(head, NoutControlTarget.REVERB_SEND, effectSettings.reverb[head]);
+        }
+        refreshEngineFaders();
+        owner.refreshRate();
+        refreshInspector();
     }
 
     private void activateEffect(int index) {
@@ -658,6 +701,44 @@ final class NoutPanels extends LinearLayout {
         delayType.set(effectSettings.delayField ? 1 : 0);
         fieldControls.setVisibility(effectSettings.delayField ? VISIBLE : GONE);
         reverbType.set(effectSettings.algorithm);
+    }
+
+    void startAutomation() { if (automation != null) automation.start(); }
+    void stopAutomation() { if (automation != null) automation.stop(); }
+
+    private void applyMidi(int head, NoutControlTarget parameter, int value) {
+        if (!owner.controllerPositionReady()) return;
+        if (parameter == NoutControlTarget.RATE) {
+            owner.setMidiRate(head, value);
+        } else if (parameter.isSend()) {
+            setSend(head, parameter, value);
+        } else if (parameter == NoutControlTarget.LEVEL) {
+            if (levels[head] == value) return;
+            levels[head] = value;
+            updateMixer(head);
+        } else if (parameter == NoutControlTarget.PAN) {
+            if (pans[head] == value) return;
+            pans[head] = value;
+            updateMixer(head);
+        } else {
+            NoutPlayback.Settings config = settings[head];
+            if (parameter.get.applyAsInt(config) == value) return;
+            parameter.set.accept(config, value);
+            updateEngine(head);
+            if (head == owner.selectedHead) {
+                refreshInspector();
+            }
+        }
+    }
+
+    private void engineFader(LinearLayout parent, String label, NoutControlTarget parameter,
+                                IntFunction<String> format) {
+        int max = parameter == NoutControlTarget.GRAIN_DENSITY ? owner.maxGrainDensity() : parameter.max;
+        Control control = new Control(parent, label, parameter.label, parameter.min, max, format, value -> {
+            parameter.set.accept(selectedSettings(), value);
+            updateEngine();
+        });
+        engineFaders[parameter.ordinal()] = control;
     }
 
     private NoutDropdown engineChoice(String label, String[] choices, IntConsumer update) {
@@ -749,13 +830,13 @@ final class NoutPanels extends LinearLayout {
         row.addView(nameLabel, new LayoutParams(owner.dp(28), -1));
         LinearLayout faders = owner.row();
         row.addView(faders, new LayoutParams(0, -2, 1));
-        Control level = new Control(faderColumn(faders), "Level", name + " level", NoutEngine.HEAD_MIN_DB, NoutEngine.HEAD_MAX_DB,
+        Control level = levelFaders[head] = new Control(faderColumn(faders), "Level", name + " level", NoutEngine.HEAD_MIN_DB, NoutEngine.HEAD_MAX_DB,
                 NoutActivity::outputText, value -> {
             levels[head] = value;
             updateMixer(head);
         });
         level.set(levels[head]);
-        Control pan = new Control(faderColumn(faders), "Pan", name + " pan", -100, 100, NoutPanels::panText, value -> {
+        Control pan = panFaders[head] = new Control(faderColumn(faders), "Pan", name + " pan", -100, 100, NoutPanels::panText, value -> {
             pans[head] = value;
             updateMixer(head);
         });
@@ -865,10 +946,28 @@ final class NoutPanels extends LinearLayout {
         return Math.max(lo, Math.min(hi, prefs.getInt(key + head, fallback)));
     }
 
+    private int displayedValue(int head, NoutControlTarget target, int base) {
+        return Math.round(owner.audio.liveControl(head, target, base));
+    }
+
+    float effectiveRate(int head, float base) {
+        return owner.audio.liveControl(head, NoutControlTarget.RATE, base * 40f) / 40f;
+    }
+
+    private void showMixer(int head) {
+        if (levelFaders[head] != null) {
+            int level = levels[head];
+            levelFaders[head].show(level, displayedValue(head, NoutControlTarget.LEVEL, level));
+        }
+        if (panFaders[head] != null) {
+            int pan = pans[head];
+            panFaders[head].show(pan, displayedValue(head, NoutControlTarget.PAN, pan));
+        }
+    }
+
     private void sendMixer(int head) {
-        int level = levels[head], pan = pans[head];
-        boolean mute = muted[head], isSolo = solo[head];
-        owner.audio.setMixer(head, level, pan, mute, isSolo);
+        owner.audio.setMixer(head, levels[head], pans[head], muted[head], solo[head]);
+        showMixer(head);
     }
 
     private void updateMixer(int head) {
@@ -878,21 +977,40 @@ final class NoutPanels extends LinearLayout {
     }
 
     private void sendEngine(int head) {
-        NoutPlayback.Settings config = new NoutPlayback.Settings(settings[head]);
-        owner.audio.setPlayback(head, config);
+        owner.audio.setPlayback(head, new NoutPlayback.Settings(settings[head]));
+        if (head == owner.selectedHead) refreshEngineFaders();
+    }
+
+    private void refreshEngineFaders() {
+        int head = owner.selectedHead;
+        NoutPlayback.Settings base = selectedSettings();
+        if (base == null) return;
+        for (NoutControlTarget parameter : NoutControlTarget.ALL) {
+            Control control = engineFaders[parameter.ordinal()];
+            if (control == null) continue;
+            int position = parameter.get.applyAsInt(base);
+            int live = displayedValue(head, parameter, position);
+            control.show(position, live);
+            parameter.set.accept(preview, live);
+        }
+        preview.pulsar.window = base.pulsar.window;
+        preview.pulsar.burst = base.pulsar.burst;
+        preview.pulsar.hold = base.pulsar.hold;
     }
 
     private NoutPlayback.Settings selectedSettings() { return settings[owner.selectedHead]; }
     NoutPulsar.Controls pulsarControls() { return selectedSettings().pulsar; }
     int grainWindow() { return selectedSettings().grainWindow; }
-    int grainSize() { return selectedSettings().size; }
+    int grainSize() { return preview.size; }
+    NoutPulsar.Controls pulsarPreview() { return preview.pulsar; }
 
     static String pulseValue(double value, String unit) {
         return String.format(Locale.US, value < 10 ? "%.2f %s" : value < 1000 ? "%.1f %s" : "%.0f %s", value, unit);
     }
 
-    private void updateEngine() {
-        int head = owner.selectedHead;
+    private void updateEngine() { updateEngine(owner.selectedHead); }
+
+    private void updateEngine(int head) {
         NoutPlayback.Settings config = settings[head];
         int savedEngine = config.mode.ordinal();
         if (config.mode == NoutPlayback.Mode.WAVESETS) savedEngine = WAVESETS_ID;
@@ -926,6 +1044,7 @@ final class NoutPanels extends LinearLayout {
 
     void refresh() {
         refreshMixer();
+        refreshEngineFaders();
         NoutPlayback.Settings config = selectedSettings();
         if (engineSettingsTabs != null) {
             int mode = config.mode.ordinal();
@@ -954,13 +1073,6 @@ final class NoutPanels extends LinearLayout {
         pitchLock.setContentDescription(config.pitchLock ? "Pitch lock on" : "Pitch lock off");
         fitRings.setContentDescription(config.fitRings ? "Fit rings to A on" : "Fit rings to A off");
         grainsPage.setVisibility(config.mode == NoutPlayback.Mode.GRAINS ? View.VISIBLE : View.GONE);
-        size.set(config.size);
-        density.set(config.density);
-        spray.set(config.spray);
-        pitch.set(config.pitch);
-        spread.set(config.spread);
-        scatter.set(config.scatter);
-        reverse.set(config.reverse);
         owner.shade(freeze, config.freeze, NoutActivity.ACTIVE);
         if (grainWindow != null) {
             grainWindow.set(config.grainWindow);
@@ -968,33 +1080,14 @@ final class NoutPanels extends LinearLayout {
             pulseWindow.button.setVisibility(config.mode == NoutPlayback.Mode.PULSAR ? VISIBLE : GONE);
         }
         wavesPage.setVisibility(config.mode == NoutPlayback.Mode.WAVESETS ? View.VISIBLE : View.GONE);
-        waveGroup.set(config.waveGroup);
-        waveRepeats.set(config.waveRepeats);
-        waveStride.set(config.waveStride);
-        waveDepth.set(config.waveDepth);
         waveAdvance.set(config.waveAdvance);
         waveOrder.set(config.waveOrder);
         waveProcess.set(config.waveProcess);
         waveDetail.set(config.waveDetail);
         formantPage.setVisibility(config.mode == NoutPlayback.Mode.FORMANT ? View.VISIBLE : View.GONE);
-        formantPitch.set(config.formantPitch);
-        formantShift.set(config.formantShift);
-        formantLock.set(config.formantTune);
-        formantNote.set(config.formantNote);
-        formantSmooth.set(config.formantSmooth);
-        formantRough.set(config.formantRough);
-        formantSub.set(config.formantSub);
         owner.shade(formantFreeze, config.formantFreeze, NoutActivity.ACTIVE);
         pulsarPage.setVisibility(config.mode == NoutPlayback.Mode.PULSAR ? View.VISIBLE : View.GONE);
         NoutPulsar.Controls pulsar = config.pulsar;
-        pulseRate.set(pulsar.rate);
-        pulseForm.set(pulsar.form);
-        pulseSize.set(pulsar.size);
-        pulseSkew.set(pulsar.skew);
-        pulseOmit.set(pulsar.omit);
-        pulseJitter.set(pulsar.jitter);
-        pulseSpray.set(pulsar.spray);
-        pulseReverse.set(pulsar.reverse);
         pulseWindow.set(pulsar.window);
         pulseBurst.set(pulsar.burst);
         owner.shade(pulseHold, pulsar.hold, NoutActivity.ACTIVE);
@@ -1039,10 +1132,11 @@ final class NoutPanels extends LinearLayout {
     }
 
     private final class Control {
-        final SeekBar slider;
+        final NoutSlider slider;
         final TextView value;
         final IntFunction<String> format;
         final int minimum;
+        private int shown = Integer.MIN_VALUE;
 
         Control(LinearLayout page, String name, String description, int min, int max,
                 IntFunction<String> format, IntConsumer update) {
@@ -1061,7 +1155,7 @@ final class NoutPanels extends LinearLayout {
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     if (!fromUser) return;
                     int position = progress + minimum;
-                    value.setText(format.apply(position));
+                    show(position, position);
                     update.accept(position);
                 }
                 @Override public void onStartTrackingTouch(SeekBar bar) { }
@@ -1070,9 +1164,14 @@ final class NoutPanels extends LinearLayout {
             page.addView(slider, new LayoutParams(-1, owner.dp(39)));
         }
 
-        void set(int position) {
-            slider.setProgress(position - minimum);
-            value.setText(format.apply(position));
+        void set(int position) { show(position, position); }
+
+        void show(int base, int live) {
+            slider.showValue(base - minimum, live - minimum);
+            if (shown != live) {
+                shown = live;
+                value.setText(format.apply(live));
+            }
         }
     }
 }
