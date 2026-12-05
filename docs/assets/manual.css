@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("fonts/IBMPlexMono-Regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --bg: #101719;
@@ -45,19 +53,19 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 
 .brand,
 .content h1.home-title {
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: "IBM Plex Mono", Monaco, Menlo, "Courier New", monospace;
+  font-weight: 400;
+  letter-spacing: 0;
 }
 
 .brand {
   color: var(--ink);
   font-size: 17px;
-  font-weight: 700;
-  letter-spacing: .02em;
   text-decoration: none;
   white-space: nowrap;
 }
 
-.brand span { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.brand span { color: var(--muted); font-size: 11px; }
 .top-nav { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; font-size: 12px; }
 .top-nav a { color: var(--muted); padding: 4px 0; text-decoration: none; }
 .top-nav a:hover, .top-nav a[aria-current] { color: var(--accent); }
@@ -114,7 +122,6 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .content h1.home-title {
   margin-bottom: 0;
   font-size: clamp(36px, 5vw, 52px);
-  font-weight: 700;
   line-height: 1.05;
   text-transform: none;
 }
