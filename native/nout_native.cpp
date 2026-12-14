@@ -21,6 +21,8 @@
 
 #include "nout_dsp.h"
 #include "nout_engine.h"
+#include "nout_feedback.h"
+#include "nout_fissure.h"
 #include "nout_formant.h"
 #include "nout_layers.h"
 #include "nout_loop.h"
@@ -300,7 +302,7 @@ constexpr int32_t kTapFrames = kOutputFrames;
 constexpr int32_t kTapSamples = kOutputSamples;
 using HeadBlock = std::array<jfloat, kTapSamples * kNativeHeadCount>;
 constexpr int32_t kLayerEnvelopeSize = (kLayerCorners + 1) * kOutputFrames * kNativeHeadCount + kNativeHeadCount * 2 + 1;
-constexpr int32_t kReaderFrameFields = 11;
+constexpr int32_t kReaderFrameFields = 7 + kNativeRingCount;
 
 bool readOutputSettings(JNIEnv* env, jintArray packed, OutputSettings& settings) noexcept {
     constexpr jsize count = kNativeHeadCount * 2 + 12;
@@ -393,7 +395,7 @@ public:
     }
 
     jint renderBus(JNIEnv* env, jfloatArray heads, jint javaHeads, jint nativeHeads, jint audibleHeads,
-                   jintArray slots, jfloatArray envelopes, jint sounding, jint replaced,
+                   jintArray slots, jfloatArray envelopes, jlong sounding, jint replaced,
                    jfloatArray inputGain, jfloat targetGain, jshortArray output, jfloatArray meters) noexcept {
         if (!busReady_ || heads == nullptr || output == nullptr || meters == nullptr
                 || env->GetArrayLength(heads) != kOutputSamples * kNativeHeadCount
@@ -441,7 +443,7 @@ public:
     }
 
     bool readLayerPlan(JNIEnv* env, jintArray slots, jfloatArray envelopes,
-                       jint sounding, jint replaced) noexcept {
+                       jlong sounding, jint replaced) noexcept {
         std::array<jint, kLayerCorners * 5> layout{};
         if (envelopes == nullptr || env->GetArrayLength(slots) != static_cast<jsize>(layout.size())
                 || env->GetArrayLength(envelopes) != kLayerEnvelopeSize) return false;
@@ -516,7 +518,7 @@ public:
     jlong renderReader(JNIEnv* env, jint index, jint mode, jint reset, jint first, jint end,
                        jdoubleArray frames, jdoubleArray phase, jintArray options, jfloatArray settings,
                        jfloatArray gain, jfloatArray step, jdouble overlap, jfloatArray mix) noexcept {
-        if (index < 0 || index >= kNativeHeadCount || mode < 2 || mode > 4 || first < 0 || end > kOutputFrames
+        if (index < 0 || index >= kNativeHeadCount || mode < 2 || mode > 6 || first < 0 || end > kOutputFrames
                 || first >= end || frames == nullptr || options == nullptr || phase == nullptr
                 || settings == nullptr || gain == nullptr || step == nullptr || mix == nullptr
                 || env->GetArrayLength(frames) != kOutputFrames * kReaderFrameFields
@@ -540,8 +542,16 @@ public:
         if (env->ExceptionCheck()) return -1;
         readers::RingSamples samples{};
         std::copy(engine_.samples().begin(), engine_.samples().end(), samples.begin());
-        for (const auto* sample : samples) if (sample == nullptr) return -1;
+        if (mode != 6) {
+            for (const auto* sample : samples) if (sample == nullptr) return -1;
+        }
 
+        auto& fissure = fissure_[index];
+        if (mode == 6) fissure.configure(readerRate_, reset, index, controls);
+        auto& feedback = feedback_[index];
+        if (mode == 5) {
+            feedback.configure(readerRate_, reset, controls[0], controls[1], controls[2], controls[3], controls[4], index);
+        }
         auto& pulsar = pulsars_[index];
         if (pulsarResets_[index] != reset) {
             pulsar.reset();
@@ -561,6 +571,20 @@ public:
             const int32_t sourceFrame = first + frame;
             auto& outL = readerMix_[frame * 2];
             auto& outR = readerMix_[frame * 2 + 1];
+            if (mode == 6) {
+                fissure.tick(radius, static_cast<float>(control[5]), static_cast<float>(control[4]), static_cast<int>(control[6]));
+                outL += fissure.left * 32768.f * level * left;
+                outR += fissure.right * 32768.f * level * right;
+                continue;
+            }
+            if (mode == 5) {
+                const int event = static_cast<int>(control[6]);
+                const int ring = event & 1 ? readers::rounded(radius) : feedback.sampleRing();
+                feedback.tick(static_cast<float>(control[5]), event, ring, control[7 + ring], *samples[ring]);
+                outL += feedback.left * 32768.f * level * left;
+                outR += feedback.right * 32768.f * level * right;
+                continue;
+            }
             if (mode == 4) {
                 readers::RingPhases position{};
                 std::copy_n(control + 7, kNativeRingCount, position.begin());
@@ -608,6 +632,8 @@ public:
             return env->ExceptionCheck() ? -1 : static_cast<jlong>(waves_[index][visualRing].visual(visualRing));
         }
         if (mode == 3) return static_cast<uint32_t>(formants_[index][visualRing].visual);
+        if (mode == 5) return feedback.meter();
+        if (mode == 6) return fissure.meter();
         return static_cast<jlong>(pulsar.visual());
     }
 
@@ -781,6 +807,8 @@ private:
 
     static constexpr int32_t kMaxFrames = 256;
     PersistentEngine engine_;
+    std::array<readers::Feedback, kNativeHeadCount> feedback_{};
+    std::array<readers::Fissure, kNativeHeadCount> fissure_{};
     std::array<readers::Pulsar, kNativeHeadCount> pulsars_{};
     std::array<std::array<readers::Waveset, kNativeRingCount>, kNativeHeadCount> waves_{};
     std::array<std::array<readers::Formant, kNativeRingCount>, kNativeHeadCount> formants_{};
@@ -964,7 +992,7 @@ Java_com_s3g_nout_NoutNative_nativeConfigureSends(JNIEnv* env, jclass, jlong han
 extern "C" JNIEXPORT jint JNICALL
 Java_com_s3g_nout_NoutNative_nativeRenderBus(JNIEnv* env, jclass, jlong handle, jfloatArray heads,
         jint javaHeads, jint nativeHeads, jint audibleHeads, jintArray slots, jfloatArray envelopes,
-        jint sounding, jint replaced, jfloatArray inputGain, jfloat targetGain, jshortArray output,
+        jlong sounding, jint replaced, jfloatArray inputGain, jfloat targetGain, jshortArray output,
         jfloatArray meters) {
     auto* session = nout::fromHandle<nout::LiveSession>(handle);
     return session == nullptr ? -1 : session->renderBus(env, heads, javaHeads, nativeHeads, audibleHeads,

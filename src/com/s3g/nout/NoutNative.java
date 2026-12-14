@@ -143,8 +143,9 @@ final class NoutNative {
 
 
         @Override public boolean nativeReader(NoutPlayback.Mode mode) {
-            return preparedBus && invalidSources == 0 && (mode == NoutPlayback.Mode.PULSAR
-                    || mode == NoutPlayback.Mode.WAVESETS || mode == NoutPlayback.Mode.FORMANT);
+            return preparedBus && (mode == NoutPlayback.Mode.FISSURE || invalidSources == 0
+                    && (mode == NoutPlayback.Mode.PULSAR || mode == NoutPlayback.Mode.WAVESETS
+                    || mode == NoutPlayback.Mode.FORMANT || mode == NoutPlayback.Mode.FEEDBACK));
         }
 
         @Override public boolean nativeLoopReader(NoutWave.Sample[] samples) {
@@ -163,7 +164,25 @@ final class NoutNative {
         @Override public long renderReader(int head, NoutEngine.Head state, int first, int end,
                                            double[] frames, double[] phase, float[] gain, float[] step,
                                            double overlap, float[] mix) {
-            if (state.mode == NoutPlayback.Mode.PULSAR) {
+            int reset = state.pulsarReset;
+            if (state.mode == NoutPlayback.Mode.FEEDBACK) {
+                NoutPlayback.Settings feedback = state.settings;
+                reset = state.exciterReset;
+                readerOptions[0] = feedback.feedbackTime;
+                readerOptions[1] = feedback.feedbackRegen;
+                readerOptions[2] = feedback.feedbackDrive;
+                readerOptions[3] = feedback.feedbackDamp;
+                readerOptions[4] = feedback.feedbackSource;
+            } else if (state.mode == NoutPlayback.Mode.FISSURE) {
+                NoutPlayback.Settings fissure = state.settings;
+                reset = state.exciterReset;
+                readerOptions[0] = fissure.fissureMaterial;
+                readerOptions[1] = fissure.fissurePressure;
+                readerOptions[2] = fissure.fissureMass;
+                readerOptions[3] = fissure.fissureEdge;
+                readerOptions[4] = fissure.fissureDecay;
+                readerOptions[5] = fissure.fissureMemory;
+            } else if (state.mode == NoutPlayback.Mode.PULSAR) {
                 NoutPulsar.Controls pulse = state.settings.pulsar;
                 readerOptions[0] = pulse.rate;
                 readerOptions[1] = pulse.form;
@@ -195,7 +214,7 @@ final class NoutNative {
                 readerSettings[5] = formant.sub;
                 readerSettings[6] = formant.slew;
             }
-            long visual = nativeRenderReader(handle, head, state.mode.ordinal(), state.pulsarReset, first, end,
+            long visual = nativeRenderReader(handle, head, state.mode.ordinal(), reset, first, end,
                     frames, phase, readerOptions, readerSettings, gain, step, overlap, mix);
             if (visual < 0) throw new IllegalStateException("Native playback reader failed");
             renderedReaderModes |= 1 << state.mode.ordinal();
@@ -393,7 +412,7 @@ final class NoutNative {
                 } else if (verified[head] < REQUIRED_MATCHES) {
                     if (++verified[head] == REQUIRED_MATCHES) {
                         // Stagger the reference blocks so dense heads do not all recheck together.
-                        readsUntilRecheck[head] = recheckInterval - 1 - head * recheckSpacing;
+                        readsUntilRecheck[head] = Math.floorMod(recheckInterval - 1 - head * recheckSpacing, recheckInterval);
                     }
                 } else {
                     readsUntilRecheck[head] = recheckInterval - 1;
@@ -513,7 +532,13 @@ final class NoutNative {
         verifyWetHeadTaps();
         verifyOutputBus();
         verifyLayerReaders();
+        verifyVolumeLayers();
+        verifyTerrain();
+        verifySpatialEngines();
         verifyPlaybackReaders();
+        verifyFeedbackReader();
+        verifyFissureReader();
+        verifyExciterThresholds();
         verifyLoopOptions();
         verifyLfoClock();
         verifyTransportFade();
@@ -555,6 +580,12 @@ final class NoutNative {
                 settings.density = 190;
                 settings.size = 110;
                 audio.resetPosition(0, .35f, .18f, 1f);
+                if (mode == NoutPlayback.Mode.FEEDBACK) {
+                    settings.feedbackRegen = 100;
+                    settings.feedbackSource = 1;
+                } else if (mode == NoutPlayback.Mode.FISSURE) {
+                    settings.fissurePressure = 76;
+                }
                 audio.setPlayback(0, settings);
                 audio.play(true);
                 Thread.sleep(650);
@@ -787,15 +818,15 @@ final class NoutNative {
             if (mixed && head == 0) settings.mode = NoutPlayback.Mode.LOOP;
             if (mixed && head == 3) settings.mode = NoutPlayback.Mode.PULSAR;
             float radius = head + .45f < NoutEngine.COUNT - 1 ? head + .45f : 2.55f;
-            float phase = .11f + head * .21f;
+            float phase = (float) NoutEngine.wrap(.11f + head * .21f);
             float rate = (head & 1) == 0 ? 1f : -.75f;
             engine.resetPosition(head, radius, phase, rate);
-            engine.setMixer(head, -16, 0, false, false);
+            engine.setMixer(head, -16, 0, head >= 4, false);
             engine.setPlayback(head, settings);
             if (session != null) {
                 session.setPosition(head, radius, phase);
                 session.setRate(head, rate);
-                session.setMixer(head, engine.heads[head].level, 0, false, false);
+                session.setMixer(head, engine.heads[head].level, 0, head >= 4, false);
                 session.setMode(head, settings);
             }
         }
@@ -1061,6 +1092,171 @@ final class NoutNative {
         }
     }
 
+    private static void verifyVolumeLayers() {
+        NoutLayerVolume.Layout field = NoutLayerVolume.DEFAULT;
+        float[] gains = new float[NoutLayerVolume.COUNT];
+        for (int i = 0; i < gains.length; i++) {
+            NoutLayerVolume.gainsAt(field, field.x(i), field.y(i), field.z(i), gains);
+            if (gains[i] != 1) throw new AssertionError("Default volume site leaked: " + i);
+        }
+        for (int x = 1; x < 10; x++) {
+            for (int y = 1; y < 10; y++) {
+                for (int z = 1; z < 10; z++) {
+                    NoutLayerVolume.gainsAt(field, x / 10f, y / 10f, z / 10f, gains);
+                    float power = 0;
+                    for (float gain : gains) power += gain * gain;
+                    if (Math.abs(power - 1) > .000002f) throw new AssertionError("Volume blend power " + power);
+                }
+            }
+        }
+        NoutWave.Sample[] samples = NoutWave.demos();
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Native Volume FX unavailable");
+            NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+            NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+            NoutEngine[] engines = {reference, hybrid};
+            float[] xy = new float[2];
+            int site = NoutLayerVolume.COUNT - 1, head = NoutEngine.COUNT - 1;
+            NoutLayerVolume.touch(field.x(site), field.y(site), field.z(site), xy);
+            NoutEffects.Settings patch = new NoutEffects.Settings();
+            for (int slot = 0; slot < patch.layers.corners.length; slot++) {
+                patch.layers.corners[slot] = new NoutLayerPatch.Corner(NoutLayerPatch.VOLUME_DEFAULTS[slot]);
+            }
+            NoutLayerMotion.Take take = new NoutLayerMotion.Take(720,
+                    new float[]{xy[0], .3f, .8f}, new float[]{xy[1], .75f, .30f}, new float[]{field.z(site), .95f, .60f});
+            for (NoutEngine engine : engines) {
+                setupWetHeads(engine, null, true);
+                engine.setEffects(patch);
+                engine.layers().setVolumeLayout(field);
+                engine.layers().show(true);
+                engine.layers().move(head, xy[0], xy[1], field.z(site), false);
+            }
+            short[] expected = new short[Session.HEAD_SAMPLES], actual = new short[expected.length];
+            boolean ninthOnLast = false;
+            int max = 0;
+            for (int block = 0; block < 340; block++) {
+                if (block == 80) for (NoutEngine engine : engines) engine.layers().setMotion(head, take, true);
+                if (block == 190) for (NoutEngine engine : engines) {
+                    engine.layers().setVolumeLayout(field.weighted(3, 60).moved(3, .62f, .39f, .72f));
+                }
+                reference.render(expected, true, 0);
+                hybrid.render(actual, true, 0);
+                ninthOnLast |= (hybrid.layers().nativePlan().sounding & (1L << (head * NoutLayerPatch.COUNT + site))) != 0;
+                for (int i = 0; i < expected.length; i++) max = Math.max(max, Math.abs(expected[i] - actual[i]));
+            }
+            if (!ninthOnLast || max > 1 || session.renderedLayerBlocks != 340) {
+                throw new AssertionError("Volume routing or parity: ninth=" + ninthOnLast + ", Δ" + max
+                        + ", blocks=" + session.renderedLayerBlocks);
+            }
+            System.out.println("Native Volume FX Δ" + max + "/340 blocks · XYZ motion, weighted cells, and site I on head 6");
+        }
+    }
+
+    private static void verifyTerrain() {
+        float[] gains = new float[NoutLayerPatch.COUNT];
+        NoutTerrain hills = NoutTerrain.decode("C,2;.23,.33,0,50,30,100;.74,.65,4,75,42,62");
+        hills.gains(.74f, .65f, gains);
+        if (Math.abs(gains[4] - .62f) > .002f) throw new AssertionError("Terrain cell send");
+        hills.gains(.23f, .33f, gains);
+        if (gains[4] != 0) throw new AssertionError("Terrain dry zone");
+        NoutTerrain dense = hills.withCount(48, new java.util.Random(41)).randomize(new java.util.Random(22));
+        if (NoutTerrain.decode(dense.encode()).count != 48) throw new AssertionError("Terrain storage");
+        for (boolean contours : new boolean[]{true, false}) {
+            NoutTerrain layout = dense.withModel(contours);
+            for (int y = 0; y <= 32; y++) for (int x = 0; x <= 32; x++) {
+                layout.gains(x / 32f, y / 32f, gains);
+                float total = 0;
+                for (float gain : gains) total += gain;
+                if (!(total >= 0 && total <= 1.00001f)) throw new AssertionError("Terrain send budget");
+            }
+        }
+
+        NoutWave.Sample[] samples = NoutWave.demos();
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Terrain native FX unavailable");
+            NoutEngine reference = new NoutEngine(samples, NoutPerformance.THOR);
+            NoutEngine hybrid = new NoutEngine(samples, NoutPerformance.THOR, session);
+            NoutEngine dry = new NoutEngine(samples, NoutPerformance.THOR);
+            int head = NoutEngine.COUNT - 1;
+            for (NoutEngine engine : new NoutEngine[]{reference, hybrid, dry}) {
+                for (int i = 0; i < NoutEngine.COUNT; i++) engine.setMixer(i, -12, 0, i != head, false);
+                engine.resetPosition(head, 4.6f, .29f, .75f);
+                if (engine != dry) {
+                    engine.setTerrain(hills);
+                    engine.layers().move(head, .74f, .65f, true);
+                    engine.layers().setAmount(head, .82f);
+                }
+            }
+            short[] expected = new short[NoutEngine.BLOCK * 2], actual = expected.clone(), bypass = expected.clone();
+            int max = 0, wetDifference = 0;
+            for (int block = 0; block < 160; block++) {
+                reference.render(expected, true, 0);
+                hybrid.render(actual, true, 0);
+                dry.render(bypass, true, 0);
+                for (int i = 0; i < actual.length; i++) {
+                    max = Math.max(max, Math.abs(expected[i] - actual[i]));
+                    wetDifference = Math.max(wetDifference, Math.abs(actual[i] - bypass[i]));
+                }
+            }
+            if (max > 1 || wetDifference < 40) throw new AssertionError("Sixth head terrain Δ" + max + ", wet " + wetDifference);
+            System.out.println("Sixth head plays E/F through the terrain · native FX Δ" + max);
+        }
+    }
+
+    private static void verifySpatialEngines() {
+        NoutTerrain field = NoutTerrain.engineField("C,2;.18,.32,1,75,45,100;.60,.32,4,79,47,100");
+        NoutWave.Sample[] samples = NoutWave.demos();
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Spatial sample readers unavailable");
+            NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR, session);
+            int index = NoutEngine.COUNT - 1;
+            int touched = 1 << index;
+            for (int h = 0; h < NoutEngine.COUNT; h++) engine.setMixer(h, -15, 0, h != index, false);
+            engine.resetPosition(index, .58f, .04f, .35f);
+            session.prepare(48_000, engine.heads);
+            engine.setEngineField(field);
+            engine.setFieldMapped(index, true);
+            short[] pcm = new short[NoutEngine.BLOCK * 2];
+            int tape = 0, grains = 0, pulsar = 0;
+            for (int block = 0; block < 24; block++) {
+                engine.render(pcm, true, 0, session);
+                tape = Math.max(tape, peakOf(pcm));
+            }
+            engine.move(index, .58f, .32f, true, true, true);
+            engine.render(pcm, true, touched, session);
+            float initialMix = NoutEngine.displayedEngineWeight(engine.shownEngineMix(index), 1);
+            if (!(initialMix > 0 && initialMix < .9f)) throw new AssertionError("Missing spatial crossfade " + initialMix);
+            for (int block = 0; block < 36; block++) {
+                engine.render(pcm, true, touched, session);
+                grains = Math.max(grains, peakOf(pcm));
+            }
+            if (NoutEngine.displayedEngineWeight(engine.shownEngineMix(index), 1) < .96f) {
+                throw new AssertionError("Grains region failed to take over");
+            }
+            engine.setFieldHold(index, true, true);
+            engine.move(index, 3.1f, .32f, true, true, true);
+            for (int block = 0; block < 24; block++) engine.render(pcm, true, touched, session);
+            if (NoutEngine.displayedEngineWeight(engine.shownEngineMix(index), 1) < .95f) {
+                throw new AssertionError("Hold blend did not preserve Grains across the boundary");
+            }
+            engine.setFieldHold(index, false, true);
+            for (int block = 0; block < 48; block++) {
+                engine.render(pcm, true, touched, session);
+                pulsar = Math.max(pulsar, peakOf(pcm));
+            }
+            if (NoutEngine.displayedEngineWeight(engine.shownEngineMix(index), 4) < .95f
+                    || tape < 20 || grains < 20 || pulsar < 20) {
+                throw new AssertionError("Spatial readers failed to sound: " + tape + "/" + grains + "/" + pulsar);
+            }
+            engine.setFieldMapped(index,false);
+            for (int block = 0; block < 40; block++) engine.render(pcm, true, touched, session);
+            if (NoutEngine.displayedEngineWeight(engine.shownEngineMix(index), 4) > .001f) {
+                throw new AssertionError("Fixed mode did not fade back to Tape");
+            }
+            System.out.println("Engine Field · head 6 Tape/Grains/native Pulsar, smoothed blend, held blend and Fixed return verified");
+        }
+    }
+
     private static void setLayerCorners(NoutEffects.Settings patch, boolean repeats) {
         NoutLayerPatch.Effect[] effects = repeats
                 ? NoutLayerPatch.DEFAULTS
@@ -1284,6 +1480,171 @@ final class NoutNative {
         }
     }
 
+    private static void verifyFeedbackReader() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        try (Session session = openSession(samples)) {
+            if (session == null) throw new AssertionError("Native Feedback unavailable");
+            session.allowHeadTaps = false;
+            NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR, session);
+            short[] output = new short[Session.HEAD_SAMPLES];
+            for (int rate : new int[]{48_000, 96_000}) {
+                engine.prepare(rate);
+                session.prepare(rate, engine.heads);
+                for (int head = 0; head < NoutEngine.COUNT; head++) {
+                    NoutPlayback.Settings settings = new NoutPlayback.Settings();
+                    settings.mode = NoutPlayback.Mode.FEEDBACK;
+                    settings.feedbackTime = 18;
+                    settings.feedbackRegen = 100;
+                    settings.feedbackSource = head % 4;
+                    engine.setPlayback(head, settings);
+                    engine.setMixer(head, -12, 0, false, false);
+                    engine.resetPosition(head, head, .18f, 0);
+                    engine.triggerExciter(head, NoutPlayback.Mode.FEEDBACK, NoutPlayback.STRIKE);
+                }
+                for (int block = 0; block < 160; block++) engine.render(output, false, (1 << NoutEngine.COUNT) - 1, session);
+                for (NoutEngine.Head head : engine.heads) {
+                    if (head.visual.feedback < 1) throw new AssertionError("Feedback did not sustain at " + rate);
+                }
+                engine.triggerExciter(0, NoutPlayback.Mode.FEEDBACK, NoutPlayback.DAMP);
+                for (int block = 0; block < 20; block++) engine.render(output, true, 0, session);
+                if (engine.heads[0].visual.feedback != 0 || engine.heads[1].visual.feedback < 1) {
+                    throw new AssertionError("Feedback cut did not isolate its head at " + rate);
+                }
+            }
+            System.out.println("Feedback · four injection sources, independent buffers, paused audition and cut at 48/96 kHz");
+        }
+    }
+
+    private static void verifyFissureReader() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        for (int rate : new int[]{48_000, 96_000}) {
+            try (Session session = openSession(samples)) {
+                if (session == null) throw new AssertionError("Native Fissure unavailable");
+                session.allowHeadTaps = false;
+                NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR, session);
+                short[] output = new short[Session.HEAD_SAMPLES];
+                for (int head = 0; head < NoutEngine.COUNT; head++) {
+                    NoutPlayback.Settings settings = new NoutPlayback.Settings();
+                    settings.mode = NoutPlayback.Mode.FISSURE;
+                    settings.fissureMaterial = head % 3;
+                    settings.fissurePressure = 52;
+                    settings.fissureMemory = 78;
+                    engine.setPlayback(head, settings);
+                    engine.setMixer(head, -12, 0, false, false);
+                    engine.resetPosition(head, head * .7f, .18f, 0);
+                }
+                engine.prepare(rate);
+                session.prepare(rate, engine.heads);
+                for (int block = 0; block < 16; block++) engine.render(output, false, (1 << NoutEngine.COUNT) - 1, session);
+                if (peakOf(output) != 0) throw new AssertionError("Fissure sounded before it was excited");
+
+                for (int head = 0; head < NoutEngine.COUNT; head++) {
+                    engine.triggerExciter(head, NoutPlayback.Mode.FISSURE, NoutPlayback.STRIKE);
+                }
+                long[] timings = new long[220];
+                int peak = 0;
+                for (int block = 0; block < timings.length; block++) {
+                    if (block % 72 == 35) for (int head = 0; head < NoutEngine.COUNT; head++) {
+                        engine.triggerExciter(head, NoutPlayback.Mode.FISSURE, NoutPlayback.FRACTURE);
+                    }
+                    long start = System.nanoTime();
+                    engine.render(output, false, (1 << NoutEngine.COUNT) - 1, session);
+                    timings[block] = System.nanoTime() - start;
+                    peak = Math.max(peak, peakOf(output));
+                }
+                if (peak < 65 || peak >= 32_767) throw new AssertionError("Fissure strike level " + peak);
+                for (NoutEngine.Head head : engine.heads) {
+                    if (head.visual.fissure == 0) throw new AssertionError("Inactive Fissure body");
+                }
+
+                engine.triggerExciter(0, NoutPlayback.Mode.FISSURE, NoutPlayback.DAMP);
+                engine.triggerExciter(1, NoutPlayback.Mode.FISSURE, NoutPlayback.STRIKE);
+                for (int block = 0; block < 9; block++) engine.render(output, true, 0, session);
+                if (engine.heads[0].visual.fissure != 0 || engine.heads[1].visual.fissure == 0) {
+                    throw new AssertionError("Fissure Damp did not isolate the head");
+                }
+
+                NoutEngine.Motion motion = new NoutEngine.Motion(new float[]{.1f, 2.7f, 1.1f},
+                        new float[]{.94f, .18f, .42f}, 300, null);
+                engine.setMotion(0, motion, true);
+                for (int block = 0; block < 24; block++) engine.render(output, true, 0, session);
+                if (engine.heads[0].visual.fissure == 0) throw new AssertionError("Recorded motion did not excite Fissure");
+                java.util.Arrays.sort(timings);
+                System.out.printf(java.util.Locale.US, "Fissure at %d Hz · six bodies, strike, fracture, damp and ring motion · p99 %.3f ms%n",
+                        rate, timings[(int) (timings.length * .99)] / 1_000_000.0);
+            }
+        }
+    }
+
+    private static void verifyExciterThresholds() {
+        NoutWave.Sample[] samples = NoutWave.demos();
+        for (NoutPlayback.Mode mode : new NoutPlayback.Mode[]{NoutPlayback.Mode.FEEDBACK, NoutPlayback.Mode.FISSURE}) {
+            try (Session session = openSession(samples)) {
+                if (session == null) throw new AssertionError("Native threshold test unavailable");
+                session.allowHeadTaps = false;
+                NoutEngine engine = new NoutEngine(samples, NoutPerformance.THOR, session);
+                short[] pcm = new short[Session.HEAD_SAMPLES];
+                NoutPlayback.Settings config = new NoutPlayback.Settings();
+                config.mode = mode;
+                config.feedbackSource = 1;
+                config.feedbackTime = 18;
+                for (int head = 1; head < NoutEngine.COUNT; head++) engine.setMixer(head, -12, 0, true, false);
+                engine.setPlayback(0, config);
+                engine.resetPosition(0, 0, .29f, 0);
+                engine.prepare(48_000);
+                session.prepare(48_000, engine.heads);
+                for (int i = 0; i < 12; i++) {
+                    engine.render(pcm, true, 0, session);
+                    if (peakOf(pcm) != 0) throw new AssertionError(mode + " fired below its threshold");
+                }
+
+                NoutPlayback.Settings above = new NoutPlayback.Settings(config);
+                above.fissurePressure = 80;
+                above.feedbackRegen = 100;
+                engine.setPlayback(0, above);
+                int peak = 0;
+                for (int i = 0; i < 18; i++) {
+                    engine.render(pcm, false, 1, session);
+                    peak = Math.max(peak, peakOf(pcm));
+                }
+                if (peak < 60) throw new AssertionError(mode + " pressure/regen crossing did not excite the reader");
+
+                engine.triggerExciter(0, mode, NoutPlayback.DAMP);
+                for (int i = 0; i < 36; i++) {
+                    engine.render(pcm, true, 0, session);
+                    if (i >= 18 && peakOf(pcm) > 1) throw new AssertionError(mode + " re-fired after Damp/Cut");
+                }
+
+                engine.setPlayback(0, config);
+                NoutEngine.Motion take = new NoutEngine.Motion(
+                        new float[]{.2f, 2.55f, .7f}, new float[]{.85f, .15f, .47f}, 290, null);
+                engine.setMotion(0, take, true);
+                peak = 0;
+                for (int i = 0; i < 65; i++) {
+                    engine.render(pcm, true, 0, session);
+                    peak = Math.max(peak, peakOf(pcm));
+                }
+                if (peak < 60) throw new AssertionError(mode + " did not rearm and respond to recorded motion");
+
+                NoutPlayback.Settings off = new NoutPlayback.Settings(above);
+                off.fissureThreshold = off.feedbackThreshold = 0;
+                engine.setPlayback(0, off);
+                engine.triggerExciter(0, mode, NoutPlayback.DAMP);
+                for (int i = 0; i < 36; i++) {
+                    engine.render(pcm, true, 0, session);
+                    if (i >= 18 && peakOf(pcm) > 1) throw new AssertionError(mode + " Threshold Off auto-triggered");
+                }
+            }
+        }
+        System.out.println("Feedback and Fissure thresholds · idle below threshold, automatic attack, motion rearm, Damp/Cut latch and Off");
+    }
+
+    private static int peakOf(short[] samples) {
+        int peak = 0;
+        for (short value : samples) peak = Math.max(peak, Math.abs((int) value));
+        return peak;
+    }
+
     private static void verifyLoopOptions() {
         NoutWave.Sample[] samples = NoutWave.demos();
         short[] mono = new short[15_137];
@@ -1450,7 +1811,7 @@ final class NoutNative {
                 grains.spread = 100;
                 grains.scatter = 100;
                 grains.reverse = 50;
-                grains.grainWindow = head;
+                grains.grainWindow = head % NoutPulsar.WINDOWS.length;
                 float radius = head < 3 ? head + .45f : head;
                 float phase = head * .23f + .11f;
                 float rate = (head & 1) == 0 ? 1.0f : -.75f;
@@ -1512,7 +1873,7 @@ final class NoutNative {
             }
             java.util.Arrays.sort(renderTimes);
             System.out.printf(java.util.Locale.US,
-                    "Live Grains Δ%d/512 blocks, four heads and 44.1 kHz reopen · combined p99 %.3f ms%n",
+                    "Live Grains Δ%d/512 blocks, six heads and 44.1 kHz reopen · combined p99 %.3f ms%n",
                     maximum, renderTimes[506] / 1_000_000.0);
         } finally {
             session.close();
@@ -1627,7 +1988,8 @@ final class NoutNative {
             rates[index] = samples[index].rate;
             channels[index] = samples[index].channels;
         }
-        short[] nativeOutput = nativeRenderLoop(pcm, rates, channels,
+        short[] nativeOutput = nativeRenderLoop(java.util.Arrays.copyOf(pcm, 4),
+                java.util.Arrays.copyOf(rates, 4), java.util.Arrays.copyOf(channels, 4),
                 blocks * NoutEngine.BLOCK);
         if (nativeOutput == null || nativeOutput.length != javaOutput.length) return "Loop fixture failed";
         int maximum = 0;
@@ -1672,7 +2034,8 @@ final class NoutNative {
             rates[index] = samples[index].rate;
             channels[index] = samples[index].channels;
         }
-        short[] nativeOutput = nativeRenderGrains(pcm, rates, channels,
+        short[] nativeOutput = nativeRenderGrains(java.util.Arrays.copyOf(pcm, 4),
+                java.util.Arrays.copyOf(rates, 4), java.util.Arrays.copyOf(channels, 4),
                 blocks * NoutEngine.BLOCK);
         if (nativeOutput == null || nativeOutput.length != javaOutput.length) return "Grain fixture failed";
         int maximum = 0;
@@ -1711,7 +2074,7 @@ final class NoutNative {
     private static native void nativeConfigureBus(long session, int[] settings);
     private static native void nativeClearBusTails(long session);
     private static native int nativeRenderBus(long session, float[] heads, int javaHeads, int nativeHeads,
-                                              int audibleHeads, int[] slots, float[] envelopes, int sounding,
+                                              int audibleHeads, int[] slots, float[] envelopes, long sounding,
                                               int replaced, float[] inputGain, float targetGain,
                                               short[] pcm, float[] meters);
     private static native int nativeRenderSession(long session, short[] reference, int frames,

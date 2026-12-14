@@ -40,7 +40,16 @@ enum NoutControlTarget {
     PULSE_OMIT("Pulsar · Omit", 0, 100, s -> s.pulsar.omit, (s, v) -> s.pulsar.omit = v),
     PULSE_JITTER("Pulsar · Jitter", 0, 100, s -> s.pulsar.jitter, (s, v) -> s.pulsar.jitter = v),
     PULSE_SPRAY("Pulsar · Spray", 0, 100, s -> s.pulsar.spray, (s, v) -> s.pulsar.spray = v),
-    PULSE_REVERSE("Pulsar · Reverse", 0, 100, s -> s.pulsar.reverse, (s, v) -> s.pulsar.reverse = v);
+    PULSE_REVERSE("Pulsar · Reverse", 0, 100, s -> s.pulsar.reverse, (s, v) -> s.pulsar.reverse = v),
+
+    FISSURE_PRESSURE("Fissure · Pressure", 0, 100, s -> s.fissurePressure, (s, v) -> s.fissurePressure = v),
+    FISSURE_MASS("Fissure · Mass", 0, 100, s -> s.fissureMass, (s, v) -> s.fissureMass = v),
+    FISSURE_EDGE("Fissure · Edge", 0, 100, s -> s.fissureEdge, (s, v) -> s.fissureEdge = v),
+    FISSURE_DECAY("Fissure · Decay", 0, 100, s -> s.fissureDecay, (s, v) -> s.fissureDecay = v),
+    FISSURE_MEMORY("Fissure · Memory", 0, 100, s -> s.fissureMemory, (s, v) -> s.fissureMemory = v),
+    FISSURE_THRESHOLD("Fissure · Threshold", 0, 100, s -> s.fissureThreshold, (s, v) -> s.fissureThreshold = v),
+    FEEDBACK_THRESHOLD("Feedback · Threshold", 0, NoutPlayback.MAX_REGEN_PERCENT,
+            s -> s.feedbackThreshold, (s, v) -> s.feedbackThreshold = v);
 
     static final NoutControlTarget[] ALL = values();
     final String label;

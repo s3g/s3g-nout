@@ -100,7 +100,7 @@ public final class NoutDspStress {
 
     private static void layerFieldFixture() {
         float[] surface = new float[2], control = new float[2];
-        float[] gains = new float[NoutLayerPatch.COUNT];
+        float[] gains = new float[NoutLayerField.COUNT];
         for (int row = 0; row <= 64; row++) {
             for (int column = 0; column <= 64; column++) {
                 float x = column / 64f, y = row / 64f;
@@ -131,7 +131,7 @@ public final class NoutDspStress {
         if (plan == null) throw new AssertionError("Center of the effect field unexpectedly stayed dry");
         for (int site = 0; site < gains.length; site++) {
             // The default Dry region is written to the dry lane, after all four effect lanes.
-            int lane = site == 0 ? gains.length : site;
+            int lane = site == 0 ? NoutLayerPatch.COUNT : site;
             if (Math.abs(gains[site] - plan.envelopes[lane * NoutEngine.BLOCK]) > .000002f) {
                 throw new AssertionError("Layers did not use the effect field gains");
             }
@@ -150,8 +150,8 @@ public final class NoutDspStress {
         int block = NoutEngine.BLOCK;
         int stride = (NoutLayerPatch.COUNT + 1) * block;
         float[] plan = field.nativePlan().envelopes;
-        if (plan[block] != 0 || plan[4 * block] != 1 || plan[stride + block] != 1
-                || plan[stride + 4 * block] != 0 || field.shownX(0) != 0 || field.shownX(1) != 1) {
+        if (plan[block] != 0 || plan[NoutLayerPatch.COUNT * block] != 1 || plan[stride + block] != 1
+                || plan[stride + NoutLayerPatch.COUNT * block] != 0 || field.shownX(0) != 0 || field.shownX(1) != 1) {
             throw new AssertionError("FX zone cursors did not produce independent dry and wet mixes");
         }
         field.setAmount(1, 0);

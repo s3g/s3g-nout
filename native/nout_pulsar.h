@@ -317,7 +317,7 @@ public:
                 | (static_cast<uint64_t>(rounded(lastMs * 10)) << 32)
                 | (static_cast<uint64_t>(active) << 46)
                 | (static_cast<uint64_t>(lastRing) << 49)
-                | (static_cast<uint64_t>(limited) << 51);
+                | (static_cast<uint64_t>(limited) << 52);
     }
 };
 

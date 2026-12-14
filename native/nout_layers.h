@@ -7,7 +7,7 @@
 
 namespace nout {
 
-constexpr int kLayerCorners = 4;
+constexpr int kLayerCorners = 9, kLayerPlaneCorners = 4;
 
 // Values are stored by name in projects. These ordinals are only used across JNI.
 enum class LayerEffect { DRY, STUTTER, SPOOL, RERUN, FILTER, ROTARY, PITCH, BLUR };
@@ -30,7 +30,8 @@ struct LayerPlan {
     std::array<Mix, kNativeHeadCount> mixes{};
     std::array<float, kNativeHeadCount> amount{}, target{};
     float smoothing = 0;
-    unsigned sounding = 0, replaced = 0;
+    uint64_t sounding = 0;
+    unsigned replaced = 0;
 };
 
 class LayerDsp {

@@ -75,10 +75,10 @@ final class NoutWave {
 
     static Sample[] demos() {
         int rate = 24_000;
-        double[] frequency = {74, 243, 117, 159};
-        double[] beatLength = {0.6, 0.8, 0.3, 1.2};
-        double[] decayRate = {7, 9, 19, 3};
-        Sample[] result = new Sample[4];
+        double[] frequency = {74, 243, 117, 159, 311, 93};
+        double[] beatLength = {0.6, 0.8, 0.3, 1.2, 0.48, 2.4};
+        double[] decayRate = {7, 9, 19, 3, 13, .6};
+        Sample[] result = new Sample[NoutEngine.COUNT];
         Random noise = new Random(42);
         for (int slot = 0; slot < result.length; slot++) {
             short[] pcm = new short[rate * 12 / 5 * 2];
@@ -93,6 +93,8 @@ final class NoutWave {
                     case 0: sound = Math.sin(phase) * 0.72 + Math.sin(phase * 2) * 0.28; break;
                     case 1: sound = Math.sin(phase + Math.sin(phase * 1.5) * 1.7 * decay); break;
                     case 2: sound = (noise.nextDouble() * 2 - 1) * 0.7 + Math.sin(phase) * 0.3; break;
+                    case 4: sound = .58 * Math.sin(phase + 1.8 * Math.sin(phase * 1.37)); break;
+                    case 5: sound = .6 * Math.sin(phase) + .35 * Math.sin(phase * 1.009); break;
                     default: sound = (Math.sin(phase) + Math.sin(phase * 1.5) * 0.48) * 0.65;
                 }
                 pcm[i * 2] = (short) (sound * env * 16_000);

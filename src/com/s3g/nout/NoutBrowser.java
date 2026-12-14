@@ -25,6 +25,10 @@ final class NoutBrowser {
     NoutBrowser(NoutActivity owner) { this.owner = owner; }
 
     void library(List<NoutStore.Entry> entries) {
+        if (owner.thorBuild()) {
+            new NoutSoundBrowser(owner, entries, this::manage).show();
+            return;
+        }
         LinearLayout body = owner.column();
         body.setPadding(owner.dp(18), 0, owner.dp(18), 0);
         EditText search = input("Search samples", "");

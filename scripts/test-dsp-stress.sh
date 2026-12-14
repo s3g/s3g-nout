@@ -29,6 +29,7 @@ javac --release 17 -encoding UTF-8 -d "$STAGING" \
     "$APP_DIR/src/com/s3g/nout/NoutMotionTake.java" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerMotion.java" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerField.java" \
+    "$APP_DIR/src/com/s3g/nout/NoutLayerVolume.java" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerPatch.java" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerBlur.java" \
     "$APP_DIR/src/com/s3g/nout/NoutLayerPitch.java" \

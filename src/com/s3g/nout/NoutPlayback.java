@@ -3,7 +3,76 @@ package com.s3g.nout;
 /** Bounded, allocation-free event readers for grains and scrub audition. */
 final class NoutPlayback {
     static final int GRAIN_VOICE_FIELDS = 14;
-    enum Mode { LOOP, GRAINS, WAVESETS, FORMANT, PULSAR }
+    enum Mode {
+        LOOP, GRAINS, WAVESETS, FORMANT, PULSAR, FEEDBACK, FISSURE;
+
+        boolean isExciter() { return this == FEEDBACK || this == FISSURE; }
+    }
+    static final int STRIKE = 1, DAMP = 2, FRACTURE = 4;
+    static final int MAX_REGEN_PERCENT = 124;
+
+    /** Converts a held or recorded ring gesture into an exciter threshold crossing. */
+    static final class ExciterGate {
+        private static final float HYSTERESIS = 6f, MOTION_GAIN = 68f;
+        private boolean armed = true, wasMoving;
+        private float motion, lastAngle = -1, lastRadius, touchSpeed, touchDecay, slew;
+
+        void prepare(int rate) {
+            touchDecay = (float) Math.exp(-2 * Math.PI * 9 / rate);
+            slew = (float) -Math.expm1(-2 * Math.PI * 28 / rate);
+            wasMoving = false;
+            lastAngle = -1;
+            touchSpeed = motion = 0;
+        }
+
+        void reset() {
+            armed = true;
+            wasMoving = false;
+            lastAngle = -1;
+            touchSpeed = motion = 0;
+        }
+
+        float motion() { return motion; }
+
+        void controlsChanged(int base, int threshold) {
+            if (threshold == 0 || !wasMoving && motion < .025f && base < releaseLevel(threshold)) armed = true;
+        }
+
+        int advance(int rate, float radius, float angle, int gesture, int base, int threshold,
+                    int event, boolean eligible) {
+            boolean moving = gesture != 0;
+            float angleStep = moving && wasMoving && angle >= 0 && lastAngle >= 0
+                    ? Math.abs(NoutEngine.angleDelta(angle - lastAngle)) : 0;
+            float radialSpeed = moving && wasMoving ? rate * .055f * Math.abs(radius - lastRadius) : 0;
+            // Hold the short steps of live input between events. A recorded take is interpolated at audio rate.
+            touchSpeed = gesture == 1 ? Math.max(touchSpeed * touchDecay, 28f * angleStep) : 0;
+            float angularSpeed = gesture == 2 ? .47f * rate * angleStep : touchSpeed;
+            motion += (Math.min(1f, radialSpeed + angularSpeed) - motion) * slew;
+            wasMoving = moving;
+            lastAngle = angle;
+            lastRadius = radius;
+            if (threshold == 0) {
+                armed = true;
+                return event;
+            }
+            if ((event & DAMP) != 0) {
+                armed = false;
+                return event;
+            }
+            float drive = base + MOTION_GAIN * motion;
+            if (drive < releaseLevel(threshold)) armed = true;
+            if (armed && eligible && drive >= threshold) {
+                armed = false;
+                if (event == 0) return STRIKE;
+            }
+            return event;
+        }
+
+        private static float releaseLevel(int threshold) {
+            // Keep even the lowest enabled setting able to rearm when its input falls to zero.
+            return threshold - Math.min(threshold * .5f, HYSTERESIS);
+        }
+    }
     static final int PITCH_LOCK = 1, FIT_RINGS = 2;
     static final int LEGACY_MAX_GRAIN_DENSITY = 120, LEGACY_GRAIN_VOICES = 16;
 
@@ -18,9 +87,21 @@ final class NoutPlayback {
         int formantPitch, formantShift, formantTune, formantRough, formantSub;
         int formantNote = 60, formantSmooth = 30;
         boolean formantFreeze;
+        int feedbackTime = 34, feedbackRegen = 74, feedbackDrive = 24, feedbackDamp = 42;
+        int feedbackSource, feedbackThreshold = 100;
+        int fissureMaterial, fissurePressure = 34, fissureMass = 50, fissureEdge = 42, fissureDecay = 58, fissureMemory = 36;
+        int fissureThreshold = 62;
         final NoutPulsar.Controls pulsar;
 
         Settings() { pulsar = new NoutPulsar.Controls(); }
+
+        int exciterBase(Mode engine) {
+            return engine == Mode.FEEDBACK ? Math.round(feedbackRegen * (MAX_REGEN_PERCENT / 100f)) : fissurePressure;
+        }
+
+        int exciterThreshold(Mode engine) {
+            return engine == Mode.FEEDBACK ? feedbackThreshold : fissureThreshold;
+        }
 
         int loopOptions() {
             return mode == Mode.LOOP ? (pitchLock ? PITCH_LOCK : 0) | (fitRings ? FIT_RINGS : 0) : 0;
@@ -54,6 +135,19 @@ final class NoutPlayback {
             formantNote = from.formantNote;
             formantSmooth = from.formantSmooth;
             formantFreeze = from.formantFreeze;
+            feedbackTime = from.feedbackTime;
+            feedbackRegen = from.feedbackRegen;
+            feedbackDrive = from.feedbackDrive;
+            feedbackDamp = from.feedbackDamp;
+            feedbackSource = from.feedbackSource;
+            feedbackThreshold = from.feedbackThreshold;
+            fissureMaterial = from.fissureMaterial;
+            fissurePressure = from.fissurePressure;
+            fissureMass = from.fissureMass;
+            fissureEdge = from.fissureEdge;
+            fissureDecay = from.fissureDecay;
+            fissureMemory = from.fissureMemory;
+            fissureThreshold = from.fissureThreshold;
             pulsar = new NoutPulsar.Controls(from.pulsar);
         }
     }

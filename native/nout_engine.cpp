@@ -99,12 +99,14 @@ PersistentEngine::PersistentEngine(int32_t outputRate) noexcept
         for (const float sample : grainWindow_[shape]) grainWindowEnergy_[shape] += sample * sample;
         grainWindowEnergy_[shape] /= static_cast<float>(grainWindow_[shape].size());
     }
+    constexpr std::array<float, kNativeHeadCount> rates{1.0f, .5f, -.5f, .75f, -.75f, .625f};
+    constexpr std::array<double, kNativeHeadCount> angles{.18, .45, .72, .90, .32, .59};
     for (int32_t head = 0; head < kNativeHeadCount; ++head) {
         heads_[head].radius = static_cast<float>(head);
         heads_[head].manualRadius = heads_[head].radius;
-        heads_[head].rate = head == 0 ? 1.0f : head == 1 ? 0.5f : head == 2 ? -0.5f : 0.75f;
+        heads_[head].rate = rates[head];
         heads_[head].speed = heads_[head].rate;
-        heads_[head].phase.fill(0.18 + head * 0.21);
+        heads_[head].phase.fill(angles[head]);
         heads_[head].beforeSeek = heads_[head].phase;
         heads_[head].grainReader.rng = 1871 + head * 1217;
     }
@@ -375,7 +377,7 @@ void PersistentEngine::apply(const EngineCommand& command) noexcept {
         head.muted = command.integer != 0;
         head.solo = (command.flags & 1) != 0;
     } else if (command.type == EngineCommandType::HeadPosition) {
-        head.radius = std::max(0.0f, std::min(3.0f, command.first));
+        head.radius = std::max(0.0f, std::min(static_cast<float>(kNativeRingCount - 1), command.first));
         head.manualRadius = head.radius;
         head.phase.fill(wrap(command.second));
         head.beforeSeek = head.phase;
@@ -403,7 +405,7 @@ void PersistentEngine::apply(const EngineCommand& command) noexcept {
         const bool wasAngular = head.angularHeld;
         head.angularHeld = held;
         head.radialHeld = (command.flags & kRadialHeld) != 0;
-        head.manualRadius = std::max(0.0f, std::min(3.0f, command.first));
+        head.manualRadius = std::max(0.0f, std::min(static_cast<float>(kNativeRingCount - 1), command.first));
         if (head.radialHeld) {
             if (head.auditioning) head.previewRadius = head.manualRadius;
             if ((command.flags & kSnapRadius) != 0) head.radius = head.manualRadius;

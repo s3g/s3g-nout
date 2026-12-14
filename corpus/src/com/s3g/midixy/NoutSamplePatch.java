@@ -1,0 +1,218 @@
+package com.s3g.midixy;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.Locale;
+
+final class NoutSamplePatch {
+    enum Engine {
+        // The first nine ordinals are used by projects through version 35.
+        FORWARD("FORWARD"), REVERSE("REVERSE"), LOOP("LOOP"), CUTUPS("CUTUPS"),
+        GRAINS("GRAINS"), WEAVE("WEAVE"), PULSAR("PULSAR"), TEXTURE("TEXTURE"), SPECTRAL("SPECTRAL"),
+        SAMPLE("SAMPLE"), PRISM("PRISM"), MORPH("MORPH");
+
+        final String label;
+        Engine(String label) { this.label = label; }
+        boolean legacyDirect() { return ordinal() <= LOOP.ordinal(); }
+        boolean spectral() { return this == SPECTRAL || resynthesis(); }
+        boolean resynthesis() { return this == PRISM || this == MORPH; }
+        boolean overlap() {
+            return this == GRAINS || this == WEAVE || this == PULSAR || this == TEXTURE || this == SPECTRAL;
+        }
+    }
+
+    static final int PITCH = 0, SPREAD = 1, SIZE = 2, DENSITY = 3, JOIN = 4,
+            SCATTER = 5, RANGE = 6, GROUP = 7, WIDTH = 8, MODE = 9;
+    static final int PLAY = 10, VARIATION = 11, POSITION = 12, FIELD = 13, ORIGIN = 14, WINDOW = 15,
+            PAN = 16, SPRAY = 17, BIAS = 18, PITCH_SPRAY = 19, REVERSE_CHANCE = 20,
+            SIZE_VAR = 21, LEVEL_VAR = 22, JITTER = 23, PROCESS = 24, STRENGTH = 25, SKEW = 26,
+            REGIONS = 27, ADVANCE = 28, QUALITY = 29, SCAN_RATE = 30, WEAVE_LENGTH = 31, LAYERS = 32,
+            SHAPE = 33, EDGE = 34, PHASE = 35, SEED = 36, TEXTURE_RATE = 37, WRAP = 38, SCALE = 39,
+            CUT_ORDER = 40, CUT_RATE = 41, GATE = 42, REPEATS = 43,
+            PULSE_RATE = 44, FORM = 45, PULSE_WINDOW = 46, OMIT = 47, BURST = 48,
+            PRISM_MODE = 49, BLUR = 50, DECAY = 51, TILT = 52, SMEAR = 53,
+            MORPH_MODE = 54, AMPLITUDE = 55, FREQUENCY = 56, PARTNER = 57, OFFSET = 58, TEXTURE_SOURCE = 59, CELL_FADE = 60;
+    static final int LEGACY_PARAMETERS = 5, EXTENDED_PARAMETERS = 10, DOMAIN_PARAMETERS = 60, PARAMETERS = 61;
+
+    static final class Control {
+        final String label, unit;
+        final int min, max, initial;
+        final String[] choices;
+
+        Control(String label, int min, int max, int initial, String unit, String... choices) {
+            this.label = label;
+            this.min = min;
+            this.max = max;
+            this.initial = initial;
+            this.unit = unit;
+            this.choices = choices;
+        }
+
+        boolean discrete() { return choices.length != 0 || unit.equals("STEP") || unit.equals("PARTNER"); }
+
+        String display(int value) {
+            if (choices.length > 0) return choices[value - min];
+            if (unit.equals("FADE")) return value == 0 ? "AUTO" : value + " MS";
+            if (unit.equals("CHZ")) return value == 0 ? "BASE RATE" : String.format(Locale.ROOT, "%.2f HZ", value / 100f);
+            if (unit.equals("MHZ")) return value == 0 ? "BASE RATE" : String.format(Locale.ROOT, "%.1f HZ", value / 10f);
+            if (unit.equals("PARTNER")) return value == 0 ? "NEAREST" : "CELL " + value;
+            if (unit.equals("CUT")) return value == 0 ? "FOLLOW LENGTH" : String.format(Locale.ROOT, "%.1f HZ", value / 10f);
+            if (unit.isEmpty() || discrete()) return Integer.toString(value);
+            return value + " " + unit;
+        }
+    }
+
+    private static Control slider(String label, int min, int max, int initial, String unit) {
+        return new Control(label, min, max, initial, unit);
+    }
+
+    private static Control choices(String label, int initial, String... values) {
+        return new Control(label, 0, values.length - 1, initial, "", values);
+    }
+
+    static final Control[] CONTROLS = {
+        slider("PITCH", -24, 24, 0, "ST"), slider("SPREAD", 0, 100, 28, "%"),
+        slider("SIZE", 8, 2000, 64, "MS"), slider("DENSITY", 1, 96, 26, "HZ"),
+        slider("JOIN", 2, 64, 9, "MS"), slider("SCATTER", 0, 100, 25, "%"),
+        slider("RANGE", 0, 24, 7, "ST"), slider("GROUP", 2, 8, 4, "STEP"),
+        slider("STEREO", 0, 100, 50, "%"), choices("MODE", 0, "SPRAY", "GROUPED", "MOTIF", "ORNAMENT"),
+        choices("PLAY", 0, "FORWARD", "REVERSE", "LOOP", "PING PONG"),
+        choices("VARIATION", 0, "CELL", "CYCLE", "RANDOM", "NO REPEAT", "VELOCITY"),
+        slider("POSITION", 0, 100, 0, "%"), slider("FIELD", 1, 100, 100, "%"),
+        choices("ORIGIN", 2, "SCAN", "FREEZE", "CLOUD", "SLICE"),
+        choices("WINDOW", 0, "CLASSIC", "PARZEN", "SINE", "HANN", "TRIANGLE", "GAUSSIAN", "BELL"),
+        slider("STEREO", 0, 100, 0, "%"), slider("POSITION SPRAY", 0, 100, 0, "%"),
+        choices("SPRAY BIAS", 1, "BEHIND", "AROUND", "AHEAD"), slider("PITCH SPRAY", 0, 24, 0, "ST"),
+        slider("REVERSE", 0, 100, 0, "%"), slider("SIZE VAR", 0, 100, 0, "%"),
+        slider("LEVEL VAR", 0, 100, 0, "%"), slider("TIME SCATTER", 0, 100, 0, "%"),
+        choices("PROCESS", 0, "ORDINARY", "STUTTER", "SHRINK", "DOUBLETS", "SORTER"),
+        slider("AMOUNT", 0, 100, 0, "%"), slider("SKEW", 5, 95, 50, "%"),
+        slider("REGIONS", 1, 64, 8, "STEP"), choices("ADVANCE", 0, "SCAN", "PER EVENT"),
+        choices("QUALITY", 2, "4", "12", "24"),
+        slider("SCAN RATE", -400, 400, 100, "%"), slider("LENGTH", 250, 12000, 2400, "MS"),
+        choices("LAYERS", 0, "CLASSIC", "1", "2", "3", "4"),
+        choices("SHAPE", 2, "BELL", "HANN", "TRIANGLE", "PLATEAU"),
+        slider("EDGE", 5, 2000, 180, "MS"), slider("PHASE", 0, 100, 40, "%"),
+        slider("SEED", 0, 9999, 0, "STEP"), slider("EVENT RATE", 0, 2400, 0, "CHZ"),
+        choices("BOUNDARY", 0, "STOP", "LOOP"),
+        choices("SCALE", 0, "CHROMATIC", "MAJOR", "MINOR", "MAJ PENTA", "MIN PENTA", "WHOLE TONE"),
+        choices("ORDER", 0, "CLASSIC", "FORWARD", "REVERSE", "PING PONG", "RANDOM", "WALK", "RANDOM CYCLE"),
+        slider("CUT RATE", 0, 640, 0, "CUT"), slider("GATE", 5, 100, 100, "%"),
+        slider("REPEATS", 1, 16, 1, "STEP"),
+        slider("PULSE RATE", 0, 20000, 0, "MHZ"), slider("FORM", 1, 2000, 180, "HZ"),
+        choices("PULSE WINDOW", 0, "CLASSIC", "HANN", "BELL", "TAPER", "PERC", "REVERSE"),
+        slider("OMIT", 0, 100, 0, "%"),
+        choices("BURST", 0, "CONTINUOUS", "2:1", "3:1", "4:1", "1:1", "2:2", "3:3", "4:4", "8:8"),
+        choices("MODE", 0, "SCAN", "FREEZE", "AMP HOLD", "FREQ HOLD", "ACCUMULATE"),
+        slider("BLUR", 0, 2000, 65, "MS"), slider("DECAY", 50, 20000, 1600, "MS"),
+        slider("TILT", -100, 100, 0, "%"), slider("SMEAR", 0, 100, 0, "%"),
+        choices("MODE", 0, "MORPH", "IMPRINT"), slider("AMPLITUDE", 0, 100, 50, "%"),
+        slider("FREQUENCY", 0, 100, 35, "%"), slider("PARTNER", 0, 128, 0, "PARTNER"),
+        slider("OFFSET", -100, 100, 0, "%"), choices("REGION MAP", 0, "CORPUS CELL", "EQUAL"),
+        slider("CELL FADE", 0, 500, 0, "FADE")
+    };
+
+    static final Engine[] TIME = {Engine.SAMPLE, Engine.CUTUPS, Engine.GRAINS, Engine.WEAVE, Engine.PULSAR, Engine.TEXTURE};
+    static final Engine[] SPECTRAL = {Engine.SPECTRAL, Engine.PRISM, Engine.MORPH};
+    static final NoutSamplePatch SAMPLE = defaults(Engine.SAMPLE);
+    static final NoutSamplePatch GRAIN = defaults(Engine.GRAINS);
+    static final NoutSamplePatch PRISM = defaults(Engine.PRISM);
+    final Engine engine;
+    final int[] values;
+    final float ratio;
+    final boolean glidePitch;
+    private final float[] currentValues;
+
+    private NoutSamplePatch(Engine engine, int[] values, float[] currentValues, boolean glidePitch) {
+        this.engine = engine;
+        this.values = values;
+        this.currentValues = currentValues;
+        this.glidePitch = glidePitch;
+        ratio = (float) Math.pow(2, value(PITCH) / 12.0);
+    }
+
+    private static NoutSamplePatch defaults(Engine engine) {
+        int[] values = new int[PARAMETERS];
+        for (int i = 0; i < values.length; i++) values[i] = CONTROLS[i].initial;
+        switch (engine) {
+            case SAMPLE: values[SPREAD] = 20; values[SIZE] = 85; values[DENSITY] = 24; break;
+            case WEAVE: values[LAYERS] = 3; values[PAN] = 65; values[ORIGIN] = 0; break;
+            case TEXTURE: values[DENSITY] = 6; values[SIZE] = 220; values[SEED] = 1; values[WRAP] = 1; break;
+            case SPECTRAL: values[DENSITY] = 4; values[SIZE] = 410; break;
+            case PRISM: case MORPH: values[POSITION] = 50; break;
+            case PULSAR: values[PULSE_RATE] = 520; values[PULSE_WINDOW] = 1; break;
+            default: break;
+        }
+        return new NoutSamplePatch(engine, values, null, false);
+    }
+
+    float value(int parameter) {
+        return currentValues == null ? values[parameter] : currentValues[parameter];
+    }
+
+    NoutSamplePatch forPlayback(float[] settings, boolean glide, NoutSamplePatch last) {
+        if (last != null && last.engine == engine && last.glidePitch == glide
+                && Arrays.equals(settings, last.currentValues)) return last;
+        int[] rounded = new int[settings.length];
+        for (int p = 0; p < rounded.length; p++) rounded[p] = Math.round(settings[p]);
+        return new NoutSamplePatch(engine, rounded, settings.clone(), glide);
+    }
+
+    NoutSamplePatch with(int parameter, int value) {
+        if (values[parameter] == value) return this;
+        int[] next = values.clone();
+        next[parameter] = value;
+        return new NoutSamplePatch(engine, next, null, false);
+    }
+
+    NoutSamplePatch engine(Engine next) {
+        if (next.legacyDirect()) return engine(Engine.SAMPLE).with(PLAY, next.ordinal()).with(VARIATION, 3);
+        if (next == engine) return this;
+        return defaults(next).with(PITCH, values[PITCH]).with(SPREAD, values[SPREAD]).with(JOIN, values[JOIN]).with(CELL_FADE, values[CELL_FADE]);
+    }
+
+    boolean same(NoutSamplePatch other) {
+        return engine == other.engine && Arrays.equals(values, other.values);
+    }
+
+    void write(DataOutputStream out) throws IOException {
+        out.writeByte(engine.ordinal());
+        for (int value : values) out.writeShort(value);
+    }
+
+    static NoutSamplePatch read(DataInputStream in, int parameters) throws IOException {
+        int type = in.readUnsignedByte();
+        if (type >= Engine.values().length || parameters < DOMAIN_PARAMETERS && type > Engine.SPECTRAL.ordinal())
+            throw new IOException("Invalid engine");
+        Engine engine = Engine.values()[type];
+        int[] values = defaults(engine).values;
+        for (int i = 0; i < parameters; i++) {
+            values[i] = in.readShort();
+            if (values[i] < CONTROLS[i].min || values[i] > CONTROLS[i].max)
+                throw new IOException("Invalid engine setting");
+        }
+        if (engine.legacyDirect()) {
+            values[PLAY] = engine.ordinal();
+            values[VARIATION] = 3;
+            engine = Engine.SAMPLE;
+        }
+        if (parameters < DOMAIN_PARAMETERS) {
+            if (engine == Engine.WEAVE) {
+                values[LAYERS] = 0;
+                values[ORIGIN] = 2;
+                values[PAN] = 0;
+            }
+            if (engine == Engine.PULSAR) {
+                values[PULSE_RATE] = 0;
+                values[PULSE_WINDOW] = 0;
+            }
+            if (engine == Engine.TEXTURE) {
+                values[SEED] = 0;
+                values[WRAP] = 0;
+            }
+        }
+        return new NoutSamplePatch(engine, values, null, false);
+    }
+}

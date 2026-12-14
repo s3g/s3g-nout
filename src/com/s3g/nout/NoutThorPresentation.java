@@ -11,7 +11,7 @@ import android.view.ViewParent;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
-/** Thor's lower-screen control console. Rings and Layers XY stay on the upper display. */
+/** Thor's lower-screen control console. The performance field stays on the upper display. */
 final class NoutThorPresentation extends Presentation {
     private final NoutActivity owner;
     private final NoutDeck deck;
@@ -31,7 +31,7 @@ final class NoutThorPresentation extends Presentation {
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
 
         FrameLayout stage = new FrameLayout(getContext());
-        stage.setBackgroundColor(0xff101719);
+        stage.setBackgroundColor(PanelStyle.BACK);
         ViewParent parent = controls.getParent();
         if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(controls);
         stage.addView(controls, new FrameLayout.LayoutParams(-1, -1));

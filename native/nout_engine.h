@@ -10,8 +10,8 @@
 
 namespace nout {
 
-constexpr int32_t kNativeRingCount = 4;
-constexpr int32_t kNativeHeadCount = 4;
+constexpr int32_t kNativeRingCount = 6;
+constexpr int32_t kNativeHeadCount = 6;
 constexpr int32_t kGrainVoiceCount = 32;
 constexpr int32_t kHeadStateFields = kNativeRingCount + 5;
 constexpr int32_t kGrainStateHeader = kHeadStateFields + 3;
@@ -228,8 +228,8 @@ private:
     SpscQueue<ImmutableSample*, kRetiredCapacity> retired_;
     std::atomic<int32_t> retirementCredits_{static_cast<int32_t>(kRetiredCapacity - 1)};
     std::array<ImmutableSample*, kNativeRingCount> samples_{};
-    std::array<float, kNativeRingCount> sourceGain_{1.0f, 1.0f, 1.0f, 1.0f};
-    std::array<float, kNativeRingCount> sourceTarget_{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, kNativeRingCount> sourceGain_{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, kNativeRingCount> sourceTarget_{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
     std::array<float, kNativeRingCount> sourceAtFrame_{};
     std::array<float, kNativeRingCount> join_{}, joinAtFrame_{};
     std::array<double, kNativeRingCount> advance_{};

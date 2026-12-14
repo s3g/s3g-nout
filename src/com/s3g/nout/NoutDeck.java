@@ -9,19 +9,61 @@ import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.FrameLayout;
 
 final class NoutDeck extends View {
-    static final int[] COLORS = {0xff8bd1c7, 0xffe2a875, 0xffbba8ec, 0xffb0c589};
-    private static final float INNER = .153f, STEP = .101f;
-    static final String[] HEAD_LABELS = {"1", "2", "3", "4"};
+    static final int[] COLORS = {0xff8bd1c7, 0xffe2a875, 0xffbba8ec, 0xffb0c589, 0xff98b7fd, 0xffe5939b};
+    static final float INNER = .133f, STEP = .065f;
+    static final String[] HEAD_LABELS = {"1", "2", "3", "4", "5", "6"};
     private static final double TURN = 2 * Math.PI;
     private final NoutActivity panel;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF arc = new RectF();
+    private final Path projectedArc = new Path();
     private final Path[] waves = new Path[NoutEngine.COUNT];
     private final SparseArray<Drag> touches = new SparseArray<>();
     private float half, width, offsetX, offsetY;
     private final float unit;
+    private NoutDeckSurface surface;
+    private boolean tiltRequested, tilted;
+
+    View withRelief(boolean tilt) {
+        FrameLayout deck = new FrameLayout(getContext());
+        surface = new NoutDeckSurface(getContext(), this::gpuFrameAvailable);
+        deck.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        deck.addView(this, new FrameLayout.LayoutParams(-1, -1));
+        setTilt(tilt);
+        return deck;
+    }
+
+    void setRenderActive(boolean active) {
+        if (surface == null) return;
+        if (active) surface.onResume();
+        else surface.onPause();
+    }
+
+    boolean tiltRequested() { return tiltRequested; }
+
+    void setTilt(boolean tilt) {
+        if (surface == null || tiltRequested == tilt) return;
+        cancel();
+        tiltRequested = tilt;
+        tilted = false;
+        setBackgroundColor(NoutActivity.PANEL);
+        if (tilt) surface.show();
+        else surface.setVisibility(GONE);
+        invalidate();
+    }
+
+    private void gpuFrameAvailable() {
+        if (!tiltRequested || !surface.ready()) return;
+        if (!tilted) {
+            cancel();
+            tilted = true;
+            setBackgroundColor(Color.TRANSPARENT);
+        }
+        invalidate();
+    }
 
     private static final class Drag {
         final int head;
@@ -73,20 +115,46 @@ final class NoutDeck extends View {
             path.close();
             waves[index] = path;
         }
+        if (surface != null) {
+            float[][] peaks = new float[waves.length][];
+            for (int ring = 0; ring < peaks.length; ring++) peaks[ring] = panel.sources[ring].peaks;
+            surface.setPeaks(peaks);
+        }
         invalidate();
     }
 
     private float radius(float layer) { return width * (INNER + STEP * layer); }
-    private float x(float radius, float phase) {
-        return half + (float) Math.sin(phase * TURN) * radius;
+    private float x(float radius, float phase) { return x(radius, phase, 0); }
+    private float y(float radius, float phase) { return y(radius, phase, 0); }
+
+    private float x(float radius, float phase, float height) {
+        float px = (float) Math.sin(phase * TURN) * radius;
+        float py = -(float) Math.cos(phase * TURN) * radius;
+        return half + (tilted ? width * NoutRingProjection.screenX(px / width, py / width, height) : px);
     }
-    private float y(float radius, float phase) {
-        return half - (float) Math.cos(phase * TURN) * radius;
+
+    private float y(float radius, float phase, float height) {
+        float py = -(float) Math.cos(phase * TURN) * radius;
+        return half + (tilted ? width * NoutRingProjection.screenY(py / width, height) : py);
     }
 
     @Override protected void onDraw(Canvas canvas) {
         int save = canvas.save();
         canvas.translate(offsetX, offsetY);
+        if (tilted) surface.select(panel.selectedSource);
+        else drawTop(canvas);
+        for (int head = 0; head < NoutEngine.COUNT; head++) if (head != panel.selectedHead) drawHead(canvas, head);
+        drawHead(canvas, panel.selectedHead);
+        canvas.restoreToCount(save);
+        // A paused scrub is still an active audio gesture. Keep the cursor tied to
+        // display vsync instead of falling back to the activity's 125 ms status tick.
+        if (panel.audio.playing || panel.audio.auditioning()) {
+            if (NoutTake.videoActive()) postInvalidateOnAnimation();
+            else postInvalidateDelayed(panel.visualFrameMs());
+        }
+    }
+
+    private void drawTop(Canvas canvas) {
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1, unit));
         paint.setColor(0xff344b4f);
@@ -103,22 +171,13 @@ final class NoutDeck extends View {
             paint.setAlpha(panel.selectedSource == ring ? 255 : 175);
             if (waves[ring] != null) canvas.drawPath(waves[ring], paint);
         }
-        for (int head = 0; head < NoutEngine.COUNT; head++) if (head != panel.selectedHead) drawHead(canvas, head);
-        drawHead(canvas, panel.selectedHead);
-        canvas.restoreToCount(save);
-        // A paused scrub is still an active audio gesture. Keep the cursor tied to
-        // display vsync instead of falling back to the activity's 125 ms status tick.
-        if (panel.audio.playing || panel.audio.auditioning()) {
-            if (NoutTake.videoActive()) postInvalidateOnAnimation();
-            else postInvalidateDelayed(panel.visualFrameMs());
-        }
     }
 
     private void drawHead(Canvas canvas, int index) {
         NoutEngine.Head head = panel.audio.engine.heads[index];
         Drag touch = touchFor(index);
         float position = touch != null && touch.radius >= 0 ? touch.radius : head.radius;
-        int inner = Math.min(3, (int) position), outer = Math.min(3, inner + 1);
+        int inner = Math.min(NoutEngine.COUNT - 1, (int) position), outer = Math.min(NoutEngine.COUNT - 1, inner + 1);
         float blend = position - inner;
         float firstAngle = head.phaseOf(inner), secondAngle = head.phaseOf(outer);
         if (touch != null && touch.phase >= 0) firstAngle = secondAngle = touch.phase;
@@ -212,6 +271,28 @@ final class NoutDeck extends View {
                     }
                 }
                 break;
+            case FEEDBACK:
+                float energy = head.visual.feedback / 255f;
+                paint.setColor(COLORS[index]);
+                paint.setAlpha((int) (70 + 185 * energy));
+                paint.setStrokeWidth((1.3f + energy * 2f) * unit);
+                for (int i = 0; i < 3; i++) {
+                    drawArc(canvas, ring + (i - 1) * 4f * unit, (angle - .033f) * 360, 8 + 32 * energy);
+                }
+                break;
+            case FISSURE:
+                float tension = head.visual.fissure / 255f;
+                paint.setColor(COLORS[index]);
+                paint.setAlpha((int) (105 + 150 * tension));
+                paint.setStrokeWidth((1.3f + 1.4f * tension) * unit);
+                for (int i = 0; i < 6; i++) {
+                    float start = angle - .028f - i * (.009f + .019f * tension);
+                    float offset = ((i * 3) % 5 - 2) * (2 + tension * 5) * unit;
+                    canvas.drawLine(x(ring, start), y(ring, start),
+                            x(ring + offset, start - .004f - .007f * tension),
+                            y(ring + offset, start - .004f - .007f * tension), paint);
+                }
+                break;
             case FORMANT:
                 int data = head.visual.formant;
                 boolean fallback = selected && panel.audio.playing && data != 0 && NoutHeadVisual.voiced(data) == 0;
@@ -247,7 +328,8 @@ final class NoutDeck extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(COLORS[layer]);
         paint.setAlpha((int) (64 + 175 * strength));
-        canvas.drawCircle(x(r, phase), y(r, phase), (1.3f + 2.9f * strength) * unit, paint);
+        float height = .025f + .07f * strength;
+        canvas.drawCircle(x(r, phase, height), y(r, phase, height), (1.3f + 2.9f * strength) * unit, paint);
     }
 
     private void drawWavesets(Canvas canvas, long visual) {
@@ -274,8 +356,19 @@ final class NoutDeck extends View {
     }
 
     private void drawArc(Canvas canvas, float r, float start, float extent) {
-        arc.set(half - r, half - r, half + r, half + r);
-        canvas.drawArc(arc, start - 90, extent, false, paint);
+        if (!tilted) {
+            arc.set(half - r, half - r, half + r, half + r);
+            canvas.drawArc(arc, start - 90, extent, false, paint);
+            return;
+        }
+        int segments = Math.max(1, (int) Math.ceil(Math.abs(extent) / 6));
+        projectedArc.rewind();
+        for (int i = 0; i <= segments; i++) {
+            float phase = (start + extent * i / segments) / 360;
+            if (i == 0) projectedArc.moveTo(x(r, phase), y(r, phase));
+            else projectedArc.lineTo(x(r, phase), y(r, phase));
+        }
+        canvas.drawPath(projectedArc, paint);
     }
 
     private void tick(Canvas canvas, float r, float angle, float size) {
@@ -295,12 +388,16 @@ final class NoutDeck extends View {
         int action = event.getActionMasked(), pointer = event.getActionIndex();
         long time = event.getEventTime();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (panel.micBusy()) return true;
+            if (panel.micBusy() || width == 0) return true;
             if (action == MotionEvent.ACTION_DOWN) panel.controllerRingsTouched();
             float x = event.getX(pointer) - offsetX, y = event.getY(pointer) - offsetY;
             int hit = hitHead(x, y);
             int head = hit >= 0 ? hit : freeHead();
             if (head < 0) return true;
+            if (tilted) {
+                y = planeY(y);
+                x = planeX(x, y);
+            }
             boolean radial = panel.dragMode != NoutActivity.ANGLE;
             boolean angular = panel.dragMode != NoutActivity.RADIUS;
             panel.grab(head, radial, angular, time);
@@ -317,13 +414,13 @@ final class NoutDeck extends View {
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < event.getPointerCount(); i++) {
                 Drag drag = touches.get(event.getPointerId(i));
-                if (drag != null) move(drag, event.getX(i) - offsetX, event.getY(i) - offsetY, time);
+                if (drag != null) moveTouch(drag, event.getX(i), event.getY(i), time);
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             int id = event.getPointerId(pointer);
             Drag drag = touches.get(id);
             if (drag != null) {
-                move(drag, event.getX(pointer) - offsetX, event.getY(pointer) - offsetY, time);
+                moveTouch(drag, event.getX(pointer), event.getY(pointer), time);
                 panel.release(drag.head, false, time);
                 touches.remove(id);
             }
@@ -369,7 +466,7 @@ final class NoutDeck extends View {
 
     static float headAngle(NoutEngine.Head head, float radius) {
         int inner = (int) radius;
-        return blendAngles(head.phaseOf(inner), head.phaseOf(Math.min(3, inner + 1)), radius - inner);
+        return blendAngles(head.phaseOf(inner), head.phaseOf(Math.min(NoutEngine.COUNT - 1, inner + 1)), radius - inner);
     }
 
     private int freeHead() {
@@ -391,6 +488,24 @@ final class NoutDeck extends View {
         return phase < 0 ? phase + 1 : phase;
     }
 
+    private float planeY(float y) {
+        return half + width * NoutRingProjection.planeY((y - half) / width);
+    }
+
+    private float planeX(float x, float planeY) {
+        return half + width * NoutRingProjection.planeX((x - half) / width, (planeY - half) / width);
+    }
+
+    private void moveTouch(Drag drag, float x, float y, long time) {
+        x -= offsetX;
+        y -= offsetY;
+        if (tilted) {
+            y = planeY(y);
+            x = planeX(x, y);
+        }
+        move(drag, x, y, time);
+    }
+
     private void move(Drag drag, float x, float y, long time) {
         float distance = (float) Math.hypot(x - half, y - half);
         float angle = angle(x, y);
@@ -404,7 +519,7 @@ final class NoutDeck extends View {
         }
         if (drag.radial) {
             float ring = (distance / width - INNER) / STEP + drag.radiusOffset;
-            drag.radius = Math.max(0, Math.min(3, ring));
+            drag.radius = Math.max(0, Math.min(NoutEngine.COUNT - 1, ring));
         }
         float capturedAngle = drag.phase >= 0 ? drag.phase : drag.initialPhase;
         panel.drag(drag.head, drag.radius, seek ? drag.phase : -1, drag.angular, capturedAngle, time);

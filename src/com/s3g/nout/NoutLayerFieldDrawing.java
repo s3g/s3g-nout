@@ -29,7 +29,10 @@ final class NoutLayerFieldDrawing {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path outline = new Path(), seams = new Path();
-    private final float[] point = new float[2], gains = new float[NoutLayerPatch.COUNT];
+    private final float[] point = new float[2], gains = new float[NoutLayerField.COUNT];
+    private final float[] anchor = new float[2];
+    private final NoutLayerFieldRelief relief;
+    private boolean tilted;
     private final float[] headX = new float[NoutEngine.COUNT], headY = new float[NoutEngine.COUNT];
     private final Matrix shaderMatrix = new Matrix();
     private final float density;
@@ -43,11 +46,13 @@ final class NoutLayerFieldDrawing {
 
     NoutLayerFieldDrawing(float density) {
         this.density = density;
+        relief = new NoutLayerFieldRelief(density);
         paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     }
 
     void layout(int size) {
         this.size = size;
+        relief.layout(size);
         outline.rewind();
         if (size <= 0) return;
         for (int index = 0; index < NoutLayerField.OUTLINE_POINTS; index++) {
@@ -64,8 +69,8 @@ final class NoutLayerFieldDrawing {
     private void updateTexture() {
         dirty = false;
         seams.rewind();
-        for (int first = 0; first < NoutLayerPatch.COUNT; first++) {
-            for (int second = first + 1; second < NoutLayerPatch.COUNT; second++) addSeam(first, second);
+        for (int first = 0; first < NoutLayerField.COUNT; first++) {
+            for (int second = first + 1; second < NoutLayerField.COUNT; second++) addSeam(first, second);
         }
         int[] colors = COLORS[palette];
         for (int y = 0; y < TEXTURE; y++) {
@@ -101,7 +106,7 @@ final class NoutLayerFieldDrawing {
         float dx = -ny / spacing, dy = nx / spacing;
         float start = -2, end = 2;
         float firstTerm = x * x + y * y - field.bias(first);
-        for (int site = 0; site < NoutLayerPatch.COUNT; site++) {
+        for (int site = 0; site < NoutLayerField.COUNT; site++) {
             if (site == first || site == second) continue;
             float ax = field.x(site), ay = field.y(site);
             float normalX = ax - x, normalY = ay - y;
@@ -121,8 +126,29 @@ final class NoutLayerFieldDrawing {
         seams.lineTo((midX + end * dx) * size, (midY + end * dy) * size);
     }
 
+    void setTilt(boolean tilted) { this.tilted = tilted; }
+
     boolean touch(float x, float y, float[] out) {
-        return size > 0 && NoutLayerField.fromSurface(x / size, y / size, out);
+        if (size <= 0) return false;
+        if (!tilted) return NoutLayerField.fromSurface(x / size, y / size, out);
+        relief.unproject(x, y, NoutLayerFieldRelief.FACE, out);
+        return NoutLayerField.fromSurface(out[0], out[1], out);
+    }
+
+    void sitePosition(NoutLayerField.Layout layout, int site, float[] out) {
+        if (tilted) relief.project(layout.x(site), layout.y(site), NoutLayerFieldRelief.PIN, out);
+        else {
+            out[0] = layout.x(site) * size;
+            out[1] = layout.y(site) * size;
+        }
+    }
+
+    void siteDragPosition(float x, float y, float[] out) {
+        if (tilted) relief.unproject(x, y, NoutLayerFieldRelief.PIN, out);
+        else {
+            out[0] = x / size;
+            out[1] = y / size;
+        }
     }
 
     void position(float x, float y, float[] out) {
@@ -140,12 +166,16 @@ final class NoutLayerFieldDrawing {
             dirty = true;
         }
         if (dirty) updateTexture();
+        int face = canvas.save();
+        if (tilted) {
+            relief.drawBody(canvas);
+            relief.projectFace(canvas);
+        }
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.WHITE);
         paint.setShader(gradient);
         canvas.drawPath(outline, paint);
         paint.setShader(null);
-        int clip = canvas.save();
         canvas.clipPath(outline);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1, .7f * density));
@@ -160,6 +190,9 @@ final class NoutLayerFieldDrawing {
             canvas.drawPath(trace, paint);
         }
 
+        canvas.restoreToCount(face);
+        int labelsClip = canvas.save();
+        if (!tilted) canvas.clipPath(outline);
         for (int head = 0; head < NoutEngine.COUNT; head++) {
             if (head == activeHead) {
                 NoutLayerField.toSurface(x, y, point);
@@ -167,25 +200,39 @@ final class NoutLayerFieldDrawing {
             } else {
                 NoutLayerField.toSurface(headPositions[2 * head], headPositions[2 * head + 1], point);
             }
-            headX[head] = point[0] * size;
-            headY[head] = point[1] * size;
+            if (tilted) {
+                relief.project(point[0], point[1], NoutLayerFieldRelief.FACE, anchor);
+                headX[head] = anchor[0];
+                headY[head] = anchor[1];
+            } else {
+                headX[head] = point[0] * size;
+                headY[head] = point[1] * size;
+            }
         }
         if (selected >= 0) drawHeads(canvas, activeHead, recording);
-        for (int site = 0; site < labels.length; site++) {
+        for (int site = 0; site < NoutLayerField.COUNT; site++) {
             if (site != selected) drawSite(canvas, site, labels[site], false);
         }
         if (selected >= 0) drawSite(canvas, selected, labels[selected], true);
-        canvas.restoreToCount(clip);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setColor(0xff818f90);
-        paint.setStrokeWidth(1.05f * density);
-        canvas.drawPath(outline, paint);
+        canvas.restoreToCount(labelsClip);
+        if (tilted) relief.drawRim(canvas);
+        else {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(0xff818f90);
+            paint.setStrokeWidth(1.05f * density);
+            canvas.drawPath(outline, paint);
+        }
         if (selected < 0) drawHeads(canvas, activeHead, recording);
     }
 
     private void drawSite(Canvas canvas, int site, String label, boolean selected) {
         if (label == null) return;
-        float x = field.x(site) * size, y = field.y(site) * size;
+        sitePosition(field, site, point);
+        float x = point[0], y = point[1];
+        if (tilted) {
+            relief.project(field.x(site), field.y(site), NoutLayerFieldRelief.FACE, anchor);
+            drawStem(canvas, x, y, anchor[0], anchor[1]);
+        }
         float level = gains[site] * gains[site];
         float dot = (selected ? 5.25f : 3.4f + level * 1.15f) * density;
         if (selected) {
@@ -202,9 +249,9 @@ final class NoutLayerFieldDrawing {
         paint.setTextSize(Math.min(size * .054f, 15 * density));
         paint.setTextAlign(Paint.Align.CENTER);
         boolean pale = palette == 2;
-        paint.setColor(pale ? 0xff192326 : 0xffeef2f2);
-        paint.setShadowLayer(1.25f * density, 0, .5f * density, pale ? 0x80ffffff : 0xf01b2428);
-        if (field.y(site) > .64f && NoutLayerField.radialPosition(field.x(site), field.y(site)) > .65f) {
+        paint.setColor(pale && !tilted ? 0xff192326 : 0xffeef2f2);
+        paint.setShadowLayer(1.25f * density, 0, .5f * density, pale && !tilted ? 0x80ffffff : 0xf01b2428);
+        if (tilted || field.y(site) > .64f && NoutLayerField.radialPosition(field.x(site), field.y(site)) > .65f) {
             y -= dot + (selected ? 9 : 5) * density;
         } else {
             y += dot + (selected ? 16 : 12) * density;
@@ -212,6 +259,16 @@ final class NoutLayerFieldDrawing {
         float half = paint.measureText(label) * .5f + 6 * density;
         canvas.drawText(label, Math.max(half, Math.min(size - half, x)), y, paint);
         paint.clearShadowLayer();
+    }
+
+    private void drawStem(Canvas canvas, float topX, float topY, float baseX, float baseY) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0x94162126);
+        canvas.drawOval(baseX - 3.5f * density, baseY - 1.5f * density,
+                baseX + 3.5f * density, baseY + 1.5f * density, paint);
+        paint.setStrokeWidth(1.35f * density);
+        paint.setColor(0xd5bacac8);
+        canvas.drawLine(topX, topY, baseX, baseY, paint);
     }
 
     private void drawHeads(Canvas canvas, int active, boolean recording) {

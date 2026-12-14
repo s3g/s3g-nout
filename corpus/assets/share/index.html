@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>s3g NOUT · Web transfer</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/share.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><h1>s3g NOUT</h1><span>WEB TRANSFER</span></header>
+    <form id="pair">
+      <label for="code">Pairing code shown on the Thor</label>
+      <div class="actions">
+        <input id="code" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" required>
+        <button>Pair</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <div id="library" hidden>
+      <section aria-labelledby="send-heading">
+        <h2 id="send-heading">Send to NOUT</h2>
+        <p id="folder"></p>
+        <form id="upload" class="actions">
+          <input id="files" type="file" multiple accept=".noutproject,.wav,.mp4" hidden>
+          <input id="sample-folder" type="file" webkitdirectory multiple hidden>
+          <button type="button" id="choose-files" disabled>Choose files</button>
+          <button type="button" id="choose-folder" disabled>Choose WAV folder</button>
+          <button type="submit" id="send" disabled>Send</button>
+        </form>
+        <p id="selection" aria-live="polite"></p>
+        <p>Sample WAVs can be up to 52 MB each. For a corpus, use up to 32 short WAVs in one folder.</p>
+        <ul id="issues" hidden></ul>
+        <progress id="progress" max="1" value="0" aria-label="Upload progress" hidden></progress>
+      </section>
+      <section aria-labelledby="projects-heading">
+        <h2 id="projects-heading">Projects</h2>
+        <ul id="projects"></ul>
+      </section>
+      <section aria-labelledby="takes-heading">
+        <h2 id="takes-heading">Recordings</h2>
+        <ul id="takes"></ul>
+      </section>
+      <button id="refresh" type="button">Refresh list</button>
+    </div>
+  </main>
+</body>
+</html>

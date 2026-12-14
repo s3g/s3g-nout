@@ -10,7 +10,7 @@ import java.util.Locale;
 
 /** Two independent cues, with a retained position for each head assignment. */
 final class NoutCues extends LinearLayout {
-    private static final String[] HEADS = {"H1", "H2", "H3", "H4"};
+    private static final String[] HEADS = {"H1", "H2", "H3", "H4", "H5", "H6"};
     static final int COUNT = 2;
     private final NoutActivity owner;
     private final SharedPreferences prefs;

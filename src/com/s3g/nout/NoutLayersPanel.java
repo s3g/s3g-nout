@@ -28,13 +28,17 @@ final class NoutLayersPanel extends LinearLayout {
     private static final String DURATION = "layersDuration", PLAY = "layersPlay";
     private static final String FIELD_X = "layersFieldX", FIELD_Y = "layersFieldY",
             FIELD_INFLUENCE = "layersFieldInfluence", FIELD_PALETTE = "layersFieldPalette";
-    private enum RecordInput { WAITING, TOUCH, STICK }
+    private static final String VOLUME = "fxVolume", Z = "layersZ", TRACK_Z = "layersTrackZ";
+    private static final String SITE_X = "volumeSiteX", SITE_Y = "volumeSiteY", SITE_Z = "volumeSiteZ",
+            SITE_INFLUENCE = "volumeSiteInfluence";
+    private enum RecordInput { WAITING, TOUCH, STICK, DEPTH }
     private static final class Mix {
-        final float x, y;
+        final float x, y, z;
         final NoutLayerMotion.Take take;
         final boolean playing;
 
-        Mix(float x, float y, NoutLayerMotion.Take take, boolean playing) {
+        Mix(float x, float y, float z, NoutLayerMotion.Take take, boolean playing) {
+            this.z = z;
             this.x = x;
             this.y = y;
             this.take = take;
@@ -47,20 +51,27 @@ final class NoutLayersPanel extends LinearLayout {
     private final Button record, loop, clear;
     private final Button[] headButtons;
     private final Mix[] mixes;
-    private Button editField;
+    private Button editField, fieldMode;
+    private LinearLayout depthControls;
+    private NoutSlider depth;
+    private TextView depthLabel, xyLabel;
+    private final float[] volumePoint = new float[2];
+    private final Runnable volumeChanged;
+    private boolean volume, depthTracking;
+    private NoutLayerVolume.Layout volumeLayout = NoutLayerVolume.DEFAULT;
     private LinearLayout fieldTools;
     private NoutSlider influence;
     private TextView influenceLabel;
     private NoutDropdown palettePicker;
     private final Pad pad;
     private final List<Pad> pads = new ArrayList<>();
-    private final String[] cornerNames = new String[NoutLayerPatch.COUNT];
+    private final String[] cornerNames = new String[NoutLayerField.COUNT];
     private final String[] fieldLabels = new String[NoutLayerPatch.COUNT];
     private final float[] controllerPoint = new float[2];
-    private float x, y;
+    private float x, y, z = .5f;
     private int mixHead;
     private boolean controllerMoving;
-    private float controllerBeforeX, controllerBeforeY;
+    private float controllerBeforeX, controllerBeforeY, controllerBeforeZ;
     private boolean armed, playing, visible;
     private NoutLayerMotion recorder;
     private RecordInput recordInput;
@@ -69,10 +80,12 @@ final class NoutLayersPanel extends LinearLayout {
     private int fieldPalette, selectedSite;
     private boolean fieldEditing, fieldDragging, influenceTracking;
 
-    NoutLayersPanel(NoutActivity owner, SharedPreferences prefs, LinearLayout sends, Runnable edit) {
+    NoutLayersPanel(NoutActivity owner, SharedPreferences prefs, LinearLayout sends, Runnable edit, Runnable volumeChanged) {
         super(owner);
         this.owner = owner;
         this.prefs = prefs;
+        this.volumeChanged = volumeChanged;
+        volume = owner.thorBuild() && prefs.getBoolean(VOLUME, false);
         effects = owner.audio.engine.layers();
         boolean thor = owner.thorBuild();
         mixes = new Mix[thor ? NoutEngine.COUNT : 1];
@@ -125,7 +138,10 @@ final class NoutLayersPanel extends LinearLayout {
             owner.distribute(controls, editField);
         }
         addView(controls);
-        if (owner.thorBuild()) buildFieldTools();
+        if (owner.thorBuild()) {
+            buildVolumeControls();
+            buildFieldTools();
+        }
         int margin = owner.dp(8);
         int topMargin = owner.dp(15);
         FrameLayout region = new FrameLayout(owner);
@@ -144,8 +160,9 @@ final class NoutLayersPanel extends LinearLayout {
 
     void updateCorners(NoutLayerPatch.Corner[] corners) {
         for (int i = 0; i < corners.length; i++) {
-            cornerNames[i] = corners[i].effect.label;
-            fieldLabels[i] = NoutActivity.slotName(i) + " · " + cornerNames[i];
+            String name = corners[i].effect.label;
+            if (i < cornerNames.length) cornerNames[i] = name;
+            fieldLabels[i] = NoutActivity.slotName(i) + " · " + name;
         }
         if (influence != null) refreshInfluence();
         pad.describe();
@@ -154,13 +171,112 @@ final class NoutLayersPanel extends LinearLayout {
     }
 
     int fieldMarkerColor(int site) {
-        return NoutLayerFieldDrawing.markerColor(fieldPalette, site);
+        return volume ? NoutLayerVolumeDrawing.color(fieldPalette, site) : NoutLayerFieldDrawing.markerColor(fieldPalette, site);
     }
 
-    View thorPad(Context context) {
+    boolean volume() { return volume; }
+
+    private void buildVolumeControls() {
+        LinearLayout row = owner.row();
+        row.setPadding(0, owner.dp(5), 0, 0);
+        fieldMode = owner.button("Plane", this::changeVolume);
+        row.addView(fieldMode, new LayoutParams(owner.dp(106), owner.dp(40)));
+        depthControls = owner.row();
+        LayoutParams width = new LayoutParams(0, owner.dp(40), 1);
+        width.leftMargin = owner.dp(8);
+        row.addView(depthControls, width);
+        depthLabel = owner.label("Depth", 12, NoutActivity.MUTED);
+        depthControls.addView(depthLabel, new LayoutParams(owner.dp(93), -1));
+        depth = new NoutSlider(owner);
+        depth.setContentDescription("FX depth");
+        depth.setMax(100);
+        depth.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (!fromUser) return;
+                if (fieldEditing) {
+                    if (fieldDragging) return;
+                    assignVolumeLayout(volumeLayout.moved(selectedSite, volumeLayout.x(selectedSite),
+                            volumeLayout.y(selectedSite), value / 100f));
+                    if (!depthTracking) saveFieldLayout();
+                } else {
+                    if (playing) {
+                        holdCurrentPosition();
+                        playing = false;
+                    }
+                    z = value / 100f;
+                    long time = SystemClock.uptimeMillis();
+                    if (recorder != null) {
+                        if (recordInput == RecordInput.WAITING) recordInput = RecordInput.DEPTH;
+                        recorder.write(time, x, y, z);
+                    }
+                    if (depthTracking) publishPosition();
+                    else saveAndPublish();
+                }
+                updateDepth();
+                invalidatePads();
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) { depthTracking = true; }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                depthTracking = false;
+                if (fieldEditing) saveFieldLayout();
+                else saveAndPublish();
+            }
+        });
+        depthControls.addView(depth, new LayoutParams(0, -1, 1));
+        xyLabel = owner.label("", 12, NoutActivity.MUTED);
+        xyLabel.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        depthControls.addView(xyLabel, new LayoutParams(owner.dp(104), -1));
+        addView(row);
+    }
+
+    private void changeVolume() {
+        if (recorder != null) return;
+        for (Pad candidate : pads) {
+            candidate.finish(SystemClock.uptimeMillis(), true);
+            candidate.finishFieldDrag(true);
+        }
+        if (fieldEditing) setFieldEditing(false);
+        selectedSite = 0;
+        volume = !volume;
+        prefs.edit().putBoolean(VOLUME, volume).apply();
+        readSaved();
+        for (int head = 0; head < mixes.length; head++) publishMix(head);
+        loadMix(mixHead);
+        volumeChanged.run();
+    }
+
+    private void updateDepth() {
+        if (depth == null) return;
+        depthControls.setVisibility(volume ? VISIBLE : GONE);
+        fieldMode.setText(volume ? "Volume" : "Plane");
+        fieldMode.setContentDescription(volume ? "FX field Volume" : "FX field Plane");
+        fieldMode.setEnabled(recorder == null);
+        if (!volume) return;
+        float shown = fieldEditing ? volumeLayout.z(selectedSite) : playing ? effects.shownZ(mixHead) : z;
+        int percent = Math.round(shown * 100);
+        depthLabel.setText("DEPTH " + percent);
+        if (fieldEditing) {
+            volumePoint[0] = volumeLayout.x(selectedSite);
+            volumePoint[1] = volumeLayout.y(selectedSite);
+        } else {
+            NoutLayerVolume.position(playing ? effects.shownX(mixHead) : x,
+                    playing ? effects.shownY(mixHead) : y, shown, volumePoint);
+        }
+        xyLabel.setText("X " + Math.round(volumePoint[0] * 100) + "  Y " + Math.round(volumePoint[1] * 100));
+        if (!depthTracking) depth.setProgress(percent);
+    }
+
+    View thorPad(Context context, boolean tilted) {
         Pad companion = new Pad(context, true);
+        companion.setTilt(tilted);
         companion.describe();
         return companion;
+    }
+
+    void setTilt(boolean tilted) {
+        for (Pad candidate : pads) candidate.setTilt(tilted);
     }
 
     void selectHead(int head) {
@@ -187,7 +303,7 @@ final class NoutLayersPanel extends LinearLayout {
         }
         if (recorder != null) {
             if (recordInput == RecordInput.WAITING) recordInput = RecordInput.STICK;
-            recorder.write(time, x, y);
+            recorder.write(time, x, y, z);
         }
         publishPosition();
         invalidatePads();
@@ -213,10 +329,11 @@ final class NoutLayersPanel extends LinearLayout {
         }
         controllerBeforeX = x;
         controllerBeforeY = y;
+        controllerBeforeZ = z;
         armed = false;
         recorder = new NoutLayerMotion(time);
         recordInput = RecordInput.WAITING;
-        recorder.write(time, x, y);
+        recorder.write(time, x, y, z);
         refresh();
     }
 
@@ -229,6 +346,7 @@ final class NoutLayersPanel extends LinearLayout {
         } else if (!keep) {
             x = controllerBeforeX;
             y = controllerBeforeY;
+            z = controllerBeforeZ;
         }
         armed = false;
         recorder = null;
@@ -243,7 +361,7 @@ final class NoutLayersPanel extends LinearLayout {
     boolean controllerCenter() {
         if (recorder != null) return false;
         playing = false;
-        x = y = .5f;
+        x = y = z = .5f;
         saveAndPublish();
         return true;
     }
@@ -255,14 +373,13 @@ final class NoutLayersPanel extends LinearLayout {
         if (shown) invalidatePads();
     }
 
-    void refreshPosition() { if (playing) invalidatePads(); }
+    void refreshPosition() { if (playing) { updateDepth(); invalidatePads(); } }
 
     private void readSaved() {
-        Mix fallback = readMix("");
+        Mix fallback = readMix(volume ? "Volume" : "");
         for (int head = 0; head < mixes.length; head++) {
-            String key = Integer.toString(head);
-            mixes[head] = mixes.length > 1 && prefs.contains(X + key) ? readMix(key)
-                    : new Mix(fallback.x, fallback.y, fallback.take, fallback.playing);
+            String key = mixKey(head);
+            mixes[head] = mixes.length > 1 && prefs.contains(X + key) ? readMix(key) : fallback;
         }
         if (owner.thorBuild()) {
             float[] xs = new float[NoutLayerField.COUNT], ys = new float[NoutLayerField.COUNT];
@@ -273,23 +390,38 @@ final class NoutLayersPanel extends LinearLayout {
                 values[site] = prefs.getInt(FIELD_INFLUENCE + site, 0);
             }
             assignFieldLayout(NoutLayerField.restore(xs, ys, values));
+            float[][] axes = new float[3][NoutLayerVolume.COUNT];
+            int[] influence = new int[NoutLayerVolume.COUNT];
+            for (int site = 0; site < NoutLayerVolume.COUNT; site++) {
+                axes[0][site] = prefs.getFloat(SITE_X + site, NoutLayerVolume.DEFAULT.x(site));
+                axes[1][site] = prefs.getFloat(SITE_Y + site, NoutLayerVolume.DEFAULT.y(site));
+                axes[2][site] = prefs.getFloat(SITE_Z + site, NoutLayerVolume.DEFAULT.z(site));
+                influence[site] = prefs.getInt(SITE_INFLUENCE + site, 0);
+            }
+            volumeLayout = NoutLayerVolume.restore(axes, influence);
+            NoutLayerVolume.Layout active = volume ? volumeLayout : null;
+            owner.audio.command(() -> effects.setVolumeLayout(active));
         }
     }
 
     private Mix readMix(String suffix) {
-        float storedX = unit(prefs.getFloat(X + suffix, 0)), storedY = unit(prefs.getFloat(Y + suffix, 0));
+        float home = volume ? .5f : 0;
+        float storedX = unit(prefs.getFloat(X + suffix, home)), storedY = unit(prefs.getFloat(Y + suffix, home));
+        float storedZ = unit(prefs.getFloat(Z + suffix, .5f));
         int duration = prefs.getInt(DURATION + suffix, 0);
         if (duration < NoutMotionTake.MIN_MS || duration > NoutMotionTake.MAX_MS) {
-            return new Mix(storedX, storedY, null, false);
+            return new Mix(storedX, storedY, storedZ, null, false);
         }
         try {
             float[] tx = owner.readMotionTrack(TRACK_X + suffix, 1), ty = owner.readMotionTrack(TRACK_Y + suffix, 1);
             if (tx != null && ty != null && tx.length == ty.length) {
-                return new Mix(storedX, storedY, new NoutLayerMotion.Take(duration, tx, ty),
+                float[] tz = volume ? owner.readMotionTrack(TRACK_Z + suffix, 1) : null;
+                if (tz != null && tz.length != tx.length) tz = null;
+                return new Mix(storedX, storedY, storedZ, new NoutLayerMotion.Take(duration, tx, ty, tz),
                         prefs.getBoolean(PLAY + suffix, true));
             }
         } catch (JSONException invalid) { /* An incomplete take leaves the static position active. */ }
-        return new Mix(storedX, storedY, null, false);
+        return new Mix(storedX, storedY, storedZ, null, false);
     }
 
     private void loadMix(int head) {
@@ -297,6 +429,7 @@ final class NoutLayersPanel extends LinearLayout {
         Mix mix = mixes[head];
         x = mix.x;
         y = mix.y;
+        z = mix.z;
         take = mix.take;
         playing = mix.playing;
         updateTraces();
@@ -315,7 +448,8 @@ final class NoutLayersPanel extends LinearLayout {
         influence.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (!fromUser) return;
-                assignFieldLayout(fieldLayout.weighted(selectedSite, value - NoutLayerField.INFLUENCE_LIMIT));
+                if (volume) assignVolumeLayout(volumeLayout.weighted(selectedSite, value - NoutLayerField.INFLUENCE_LIMIT));
+                else assignFieldLayout(fieldLayout.weighted(selectedSite, value - NoutLayerField.INFLUENCE_LIMIT));
                 refreshInfluence();
                 if (!influenceTracking) saveFieldLayout();
             }
@@ -341,7 +475,8 @@ final class NoutLayersPanel extends LinearLayout {
         options.addView(palettePicker.button, new LayoutParams(owner.dp(114), owner.dp(40)));
         Button reset = owner.button("Reset", () -> {
             finishFieldDrags(false);
-            assignFieldLayout(NoutLayerField.DEFAULT);
+            if (volume) assignVolumeLayout(NoutLayerVolume.DEFAULT);
+            else assignFieldLayout(NoutLayerField.DEFAULT);
             saveFieldLayout();
             refreshInfluence();
         });
@@ -356,14 +491,15 @@ final class NoutLayersPanel extends LinearLayout {
     private void setFieldEditing(boolean editing) {
         if (!editing) {
             finishFieldDrags(true);
-            if (influenceTracking) saveFieldLayout();
-            influenceTracking = false;
+            if (influenceTracking || depthTracking) saveFieldLayout();
+            influenceTracking = depthTracking = false;
         }
         fieldEditing = editing;
         fieldTools.setVisibility(editing ? VISIBLE : GONE);
         editField.setText(editing ? "Done" : "Edit Field");
         owner.shade(editField, editing, NoutActivity.ACTIVE);
         if (editing) refreshInfluence();
+        updateDepth();
         for (Pad candidate : pads) candidate.describe();
         invalidatePads();
     }
@@ -373,7 +509,7 @@ final class NoutLayersPanel extends LinearLayout {
     }
 
     private void refreshInfluence() {
-        int value = fieldLayout.influence(selectedSite);
+        int value = volume ? volumeLayout.influence(selectedSite) : fieldLayout.influence(selectedSite);
         String label = fieldLabels[selectedSite];
         if (label == null) label = "Zone " + NoutActivity.slotName(selectedSite);
         String text = label + " · Influence " + (value > 0 ? "+" : "") + value + "%";
@@ -389,8 +525,23 @@ final class NoutLayersPanel extends LinearLayout {
         invalidatePads();
     }
 
+    private void assignVolumeLayout(NoutLayerVolume.Layout layout) {
+        if (volumeLayout == layout) return;
+        volumeLayout = layout;
+        owner.audio.command(() -> effects.setVolumeLayout(layout));
+        invalidatePads();
+    }
+
     private void saveFieldLayout() {
         SharedPreferences.Editor editor = prefs.edit();
+        if (volume) {
+            for (int site = 0; site < NoutLayerVolume.COUNT; site++) {
+                editor.putFloat(SITE_X + site, volumeLayout.x(site)).putFloat(SITE_Y + site, volumeLayout.y(site))
+                        .putFloat(SITE_Z + site, volumeLayout.z(site)).putInt(SITE_INFLUENCE + site, volumeLayout.influence(site));
+            }
+            editor.apply();
+            return;
+        }
         for (int site = 0; site < NoutLayerField.COUNT; site++) {
             editor.putFloat(FIELD_X + site, fieldLayout.x(site))
                     .putFloat(FIELD_Y + site, fieldLayout.y(site))
@@ -402,24 +553,31 @@ final class NoutLayersPanel extends LinearLayout {
     private void holdCurrentPosition() {
         x = effects.shownX(mixHead);
         y = effects.shownY(mixHead);
+        z = effects.shownZ(mixHead);
+    }
+
+    private String mixKey(int head) {
+        return (volume ? "Volume" : "") + (mixes.length == 1 ? "" : Integer.toString(head));
     }
 
     private void saveAndPublish() {
-        String suffix = mixes.length == 1 ? "" : Integer.toString(mixHead);
+        String suffix = mixKey(mixHead);
         SharedPreferences.Editor editor = prefs.edit().putFloat(X + suffix, x).putFloat(Y + suffix, y)
                 .putBoolean(PLAY + suffix, playing);
+        if (volume) editor.putFloat(Z + suffix, z);
         try {
             if (take == null) editor.remove(DURATION + suffix);
             else editor.putInt(DURATION + suffix, take.milliseconds);
             NoutActivity.writeMotionTrack(editor, TRACK_X + suffix, take == null ? null : take.x);
             NoutActivity.writeMotionTrack(editor, TRACK_Y + suffix, take == null ? null : take.y);
+            if (volume) NoutActivity.writeMotionTrack(editor, TRACK_Z + suffix, take == null ? null : take.z);
         } catch (JSONException invalid) { return; }
         editor.apply();
         publish();
     }
 
     private void publish() {
-        mixes[mixHead] = new Mix(x, y, take, playing);
+        mixes[mixHead] = new Mix(x, y, z, take, playing);
         publishMix(mixHead);
         updateTraces();
         refresh();
@@ -429,19 +587,20 @@ final class NoutLayersPanel extends LinearLayout {
         Mix mix = mixes[head];
         owner.audio.command(() -> {
             effects.setMotion(head, mix.take, mix.playing);
-            effects.move(head, mix.x, mix.y, false);
+            effects.move(head, mix.x, mix.y, mix.z, false);
         });
     }
 
     private void publishPosition() {
         int head = mixHead;
-        float px = x, py = y;
-        owner.audio.command(() -> effects.move(head, px, py, true));
+        float px = x, py = y, pz = z;
+        owner.audio.command(() -> effects.move(head, px, py, pz, true));
     }
 
     private void refresh() {
+        updateDepth();
         for (int head = 0; head < headButtons.length; head++) {
-            owner.shade(headButtons[head], head == mixHead, NoutDeck.COLORS[head]);
+            owner.tab(headButtons[head], head == mixHead, NoutDeck.COLORS[head]);
         }
         String motion = owner.thorBuild() ? "zone motion" : "layer motion";
         record.setEnabled(recorder == null || owner.thorBuild());
@@ -477,6 +636,8 @@ final class NoutLayersPanel extends LinearLayout {
         private final int inset;
         private final boolean companion;
         private final NoutLayerFieldDrawing field;
+        private final NoutLayerVolumeDrawing volumeField;
+        private final float[] volumeHeads = new float[NoutEngine.COUNT * 3];
         private final float[] point = new float[2];
         private final float[] headPositions = new float[NoutEngine.COUNT * 2];
         private int pointer = -1;
@@ -484,12 +645,15 @@ final class NoutLayersPanel extends LinearLayout {
         private int fieldPointer = -1, dragSite;
         private float dragStartX, dragStartY;
         private NoutLayerField.Layout beforeDrag;
+        private NoutLayerVolume.Layout volumeBeforeDrag;
 
         Pad(Context context, boolean companion) {
             super(context);
             this.companion = companion;
             inset = owner.dp(12);
-            field = companion ? new NoutLayerFieldDrawing(getResources().getDisplayMetrics().density) : null;
+            float density = getResources().getDisplayMetrics().density;
+            field = companion ? new NoutLayerFieldDrawing(density) : null;
+            volumeField = companion ? new NoutLayerVolumeDrawing(density) : null;
             paint.setTypeface(Typeface.MONOSPACE);
             paint.setTextSize(owner.dp(13));
             setClickable(true);
@@ -498,6 +662,15 @@ final class NoutLayersPanel extends LinearLayout {
                 setDefaultFocusHighlightEnabled(false);
                 setSoundEffectsEnabled(false);
             }
+        }
+
+        void setTilt(boolean tilted) {
+            if (field == null) return;
+            finishFieldDrag(true);
+            finish(SystemClock.uptimeMillis(), true);
+            field.setTilt(tilted);
+            volumeField.setTilt(tilted);
+            invalidate();
         }
 
         void describe() {
@@ -520,8 +693,10 @@ final class NoutLayersPanel extends LinearLayout {
             if (fieldPointer >= 0) {
                 fieldDragging = false;
                 influence.setEnabled(true);
+                depth.setEnabled(true);
                 fieldPointer = -1;
                 beforeDrag = null;
+                volumeBeforeDrag = null;
             }
             pads.remove(this);
             super.onDetachedFromWindow();
@@ -540,6 +715,20 @@ final class NoutLayersPanel extends LinearLayout {
             if (edge <= inset * 2) return;
             float displayX = playing && pointer < 0 ? effects.shownX(mixHead) : x;
             float displayY = playing && pointer < 0 ? effects.shownY(mixHead) : y;
+            if (field != null && volume) {
+                float depth = displayDepth();
+                for (int head = 0; head < mixes.length; head++) {
+                    Mix mix = mixes[head];
+                    volumeHeads[head * 3] = head == mixHead ? displayX : mix.playing ? effects.shownX(head) : mix.x;
+                    volumeHeads[head * 3 + 1] = head == mixHead ? displayY : mix.playing ? effects.shownY(head) : mix.y;
+                    volumeHeads[head * 3 + 2] = head == mixHead ? depth : mix.playing ? effects.shownZ(head) : mix.z;
+                }
+                volumeField.draw(canvas, volumeLayout, fieldPalette, fieldLabels,
+                        fieldEditing ? volumeLayout.z(selectedSite) : depth, volumeHeads, mixHead,
+                        fieldEditing ? selectedSite : -1, recorder != null, take);
+                animateMotion();
+                return;
+            }
             if (field != null) {
                 for (int head = 0; head < mixes.length; head++) {
                     headPositions[head * 2] = effects.shownX(head);
@@ -595,7 +784,10 @@ final class NoutLayersPanel extends LinearLayout {
         }
 
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-            if (field != null) field.layout(width);
+            if (field != null) {
+                field.layout(width);
+                volumeField.layout(width);
+            }
             updateTrace();
         }
 
@@ -615,9 +807,15 @@ final class NoutLayersPanel extends LinearLayout {
 
         private float position(float axis) { return inset + axis * (getWidth() - 2 * inset); }
 
+        private float displayDepth() { return playing && pointer < 0 ? effects.shownZ(mixHead) : z; }
+
+        private boolean touch(float x, float y) {
+            return volume ? volumeField.touch(x, y, displayDepth(), point) : field.touch(x, y, point);
+        }
+
         private void move(MotionEvent event, int index) {
             if (field != null) {
-                field.touch(event.getX(index), event.getY(index), point);
+                touch(event.getX(index), event.getY(index));
                 x = unit(point[0]);
                 y = unit(point[1]);
             } else {
@@ -625,7 +823,8 @@ final class NoutLayersPanel extends LinearLayout {
                 x = unit((event.getX(index) - inset) / extent);
                 y = unit((event.getY(index) - inset) / extent);
             }
-            if (recorder != null) recorder.write(event.getEventTime(), x, y);
+            if (recorder != null) recorder.write(event.getEventTime(), x, y, z);
+            if (volume) updateDepth();
             publishPosition();
             invalidatePads();
         }
@@ -634,7 +833,7 @@ final class NoutLayersPanel extends LinearLayout {
             if (field != null && (fieldPointer >= 0 || fieldEditing && pointer < 0)) return editPoint(event);
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                if (field != null && !field.touch(event.getX(), event.getY(), point)) return false;
+                if (field != null && !touch(event.getX(), event.getY())) return false;
                 owner.controllerLayersTouched();
                 if (playing) {
                     holdCurrentPosition();
@@ -669,32 +868,39 @@ final class NoutLayersPanel extends LinearLayout {
             if (size <= 0) return false;
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                if (!field.touch(event.getX(), event.getY(), point)) return false;
-                if (influenceTracking || fieldDragging) return true;
-                float x = event.getX() / size, y = event.getY() / size;
-                float radius = owner.dp(25) / size;
+                float x = event.getX(), y = event.getY();
+                boolean inside = touch(x, y);
+                if (influenceTracking || depthTracking || fieldDragging) return inside;
+                float radius = owner.dp(25);
                 float nearest = radius * radius;
                 dragSite = -1;
-                for (int site = 0; site < NoutLayerField.COUNT; site++) {
-                    float dx = fieldLayout.x(site) - x, dy = fieldLayout.y(site) - y;
+                int count = volume ? NoutLayerVolume.COUNT : NoutLayerField.COUNT;
+                for (int site = 0; site < count; site++) {
+                    if (volume) volumeField.sitePosition(volumeLayout, site, point);
+                    else field.sitePosition(fieldLayout, site, point);
+                    float dx = point[0] - x, dy = point[1] - y;
                     float distance = dx * dx + dy * dy;
                     if (distance < nearest) {
                         nearest = distance;
                         dragSite = site;
                     }
                 }
-                if (dragSite >= 0) {
-                    selectedSite = dragSite;
-                    fieldPointer = event.getPointerId(0);
-                    fieldDragging = true;
-                    influence.setEnabled(false);
-                    beforeDrag = fieldLayout;
-                    dragStartX = x;
-                    dragStartY = y;
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                    refreshInfluence();
-                    invalidatePads();
-                }
+                if (dragSite < 0) return inside;
+                if (volume) volumeField.siteDragPosition(x, y, volumeLayout.z(dragSite), point);
+                else field.siteDragPosition(x, y, point);
+                selectedSite = dragSite;
+                fieldPointer = event.getPointerId(0);
+                fieldDragging = true;
+                influence.setEnabled(false);
+                depth.setEnabled(false);
+                beforeDrag = fieldLayout;
+                volumeBeforeDrag = volumeLayout;
+                dragStartX = point[0];
+                dragStartY = point[1];
+                getParent().requestDisallowInterceptTouchEvent(true);
+                refreshInfluence();
+                updateDepth();
+                invalidatePads();
                 return true;
             }
             if (action == MotionEvent.ACTION_CANCEL) {
@@ -706,9 +912,19 @@ final class NoutLayersPanel extends LinearLayout {
             boolean up = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
                     && event.getActionIndex() == index;
             if (action == MotionEvent.ACTION_MOVE || up) {
-                float x = beforeDrag.x(dragSite) + (event.getX(index) / size - dragStartX);
-                float y = beforeDrag.y(dragSite) + (event.getY(index) / size - dragStartY);
-                assignFieldLayout(fieldLayout.moved(dragSite, x, y));
+                if (volume) {
+                    float z = volumeBeforeDrag.z(dragSite);
+                    volumeField.siteDragPosition(event.getX(index), event.getY(index), z, point);
+                    float x = volumeBeforeDrag.x(dragSite) + (point[0] - dragStartX);
+                    float y = volumeBeforeDrag.y(dragSite) + (point[1] - dragStartY);
+                    assignVolumeLayout(volumeLayout.moved(dragSite, x, y, z));
+                    updateDepth();
+                } else {
+                    field.siteDragPosition(event.getX(index), event.getY(index), point);
+                    float x = beforeDrag.x(dragSite) + (point[0] - dragStartX);
+                    float y = beforeDrag.y(dragSite) + (point[1] - dragStartY);
+                    assignFieldLayout(fieldLayout.moved(dragSite, x, y));
+                }
             }
             if (up) finishFieldDrag(true);
             return true;
@@ -719,14 +935,18 @@ final class NoutLayersPanel extends LinearLayout {
             fieldPointer = -1;
             fieldDragging = false;
             influence.setEnabled(true);
+            depth.setEnabled(true);
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
             if (keep) {
-                if (beforeDrag != fieldLayout) saveFieldLayout();
+                if (volume ? volumeBeforeDrag != volumeLayout : beforeDrag != fieldLayout) saveFieldLayout();
             } else {
-                assignFieldLayout(beforeDrag);
+                if (volume) assignVolumeLayout(volumeBeforeDrag);
+                else assignFieldLayout(beforeDrag);
                 refreshInfluence();
+                updateDepth();
             }
             beforeDrag = null;
+            volumeBeforeDrag = null;
         }
 
         private void finish(long time, boolean keep) {

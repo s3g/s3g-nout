@@ -3,10 +3,34 @@ set -euo pipefail
 
 APP_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 BUILD_DIR="$APP_DIR/build"
-APK_NAME="${NOUT_APK_NAME:-s3g-nout.apk}"
-MANIFEST="${NOUT_MANIFEST:-$APP_DIR/AndroidManifest.xml}"
-VERSION_CODE="${NOUT_VERSION_CODE:-31}"
-VERSION_NAME="${NOUT_VERSION_NAME:-0.31}"
+case "${1:-thor}" in
+    thor)
+        default_apk=s3g-nout-release.apk
+        default_manifest="$APP_DIR/AndroidManifest-thor.xml"
+        default_resources="$APP_DIR/res"
+        default_version_code=53
+        default_version_name=0.11.0
+        default_native_audio=1
+        ;;
+    --legacy-tablet)
+        default_apk=s3g-nout.apk
+        default_manifest="$APP_DIR/AndroidManifest.xml"
+        default_resources=
+        default_version_code=31
+        default_version_name=0.31
+        default_native_audio=0
+        ;;
+    *)
+        printf 'Usage: %s [thor|--legacy-tablet]\n' "$0" >&2
+        exit 2
+        ;;
+esac
+APK_NAME="${NOUT_APK_NAME:-$default_apk}"
+MANIFEST="${NOUT_MANIFEST:-$default_manifest}"
+RESOURCES="${NOUT_RESOURCES-$default_resources}"
+VERSION_CODE="${NOUT_VERSION_CODE:-$default_version_code}"
+VERSION_NAME="${NOUT_VERSION_NAME:-$default_version_name}"
+NATIVE_AUDIO="${NOUT_NATIVE_AUDIO:-$default_native_audio}"
 MIN_SDK=26
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -43,6 +67,9 @@ mkdir -p "$BUILD_DIR"
 STAGING=$(mktemp -d "$BUILD_DIR/staging.XXXXXXXX")
 trap 'rm -r -- "$STAGING"' EXIT
 mkdir -p "$STAGING/classes" "$STAGING/dex" "$STAGING/assets/capture"
+if [[ "$MANIFEST" != "$APP_DIR/AndroidManifest.xml" ]]; then
+    cp -R "$APP_DIR/assets/fonts" "$STAGING/assets/"
+fi
 cp "$APP_DIR/licenses/"*.txt "$STAGING/assets/"
 cp "$APP_DIR/web/index.html" "$APP_DIR/web/style.css" "$APP_DIR/web/capture.js" "$STAGING/assets/capture/"
 cp "$APP_DIR/docs/assets/nout-icon.svg" "$STAGING/assets/capture/"
@@ -55,13 +82,13 @@ jar cf "$STAGING/classes.jar" -C "$STAGING/classes" .
 link_args=(--manifest "$MANIFEST" -A "$STAGING/assets" -I "$ANDROID_JAR"
     --min-sdk-version "$MIN_SDK" --target-sdk-version 34
     --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -o "$STAGING/with-dex.apk")
-if [[ -n "${NOUT_RESOURCES:-}" ]]; then
-    "$BUILD_TOOLS/aapt2" compile --dir "$NOUT_RESOURCES" -o "$STAGING/resources.zip"
+if [[ -n "$RESOURCES" ]]; then
+    "$BUILD_TOOLS/aapt2" compile --dir "$RESOURCES" -o "$STAGING/resources.zip"
     link_args+=("$STAGING/resources.zip")
 fi
 "$BUILD_TOOLS/aapt2" link "${link_args[@]}"
 zip -q -j "$STAGING/with-dex.apk" "$STAGING/dex/classes.dex"
-if [[ "${NOUT_NATIVE_AUDIO:-0}" == 1 ]]; then
+if [[ "$NATIVE_AUDIO" == 1 ]]; then
     bash "$APP_DIR/scripts/build-native.sh"
     mkdir -p "$STAGING/lib/arm64-v8a"
     cp "$BUILD_DIR/native/arm64-v8a/libnout_native.so" "$STAGING/lib/arm64-v8a/"

@@ -17,7 +17,7 @@ final class NoutControlPanel extends LinearLayout {
     private static final int DISPLAY_MS = 16;
     private static final int PARAMETERS = NoutControlTarget.ALL.length;
     private static final int TARGETS = NoutEngine.COUNT * PARAMETERS;
-    private static final String[] HEADS = {"H1", "H2", "H3", "H4"};
+    private static final String[] HEADS = {"H1", "H2", "H3", "H4", "H5", "H6"};
     private static final String[] SHAPES = {"Sine", "Triangle", "Ramp", "Square"};
 
     interface Listener {

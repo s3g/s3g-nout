@@ -4,7 +4,7 @@ The AYN Thor build uses C++ for the main playback readers, FX Zones, the
 stereo effects bus, and output limiting. AudioTrack is the playback backend.
 The native Oboe/AAudio path remains available for internal comparisons. Java
 supplies transport and gesture state and keeps the reference and fallback
-paths. The experimental tablet build uses the Java engine.
+paths. The archived tablet build used the Java engine.
 
 ## Non-negotiable compatibility
 

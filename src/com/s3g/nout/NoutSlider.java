@@ -14,6 +14,7 @@ import android.widget.SeekBar;
 final class NoutSlider extends SeekBar {
     private final Paint paint = new Paint();
     private final int trackHeight, thumbWidth, thumbHeight, baseMarkerWidth, baseMarkerHeight;
+    private final int railColor, activeColor;
     private int liveProgress = -1;
 
     NoutSlider(Context context) {
@@ -21,8 +22,11 @@ final class NoutSlider extends SeekBar {
         trackHeight = pixels(2);
         baseMarkerWidth = pixels(2);
         baseMarkerHeight = pixels(14);
-        ColorStateList rail = colors(0xff4b6266, 0xff2b3d40);
-        ColorStateList value = colors(NoutActivity.ACTIVE, 0xff698584);
+        boolean thor = context instanceof NoutActivity && ((NoutActivity) context).thorBuild();
+        railColor = thor ? PanelStyle.LINE : 0xff4b6266;
+        activeColor = thor ? PanelStyle.ACCENT : NoutActivity.ACTIVE;
+        ColorStateList rail = colors(railColor, thor ? PanelStyle.PANEL : 0xff2b3d40);
+        ColorStateList value = colors(activeColor, 0xff698584);
         LayerDrawable track = new LayerDrawable(new Drawable[] {
                 rectangle(-1, trackHeight, rail),
                 new ClipDrawable(rectangle(-1, trackHeight, value), Gravity.START, ClipDrawable.HORIZONTAL)
@@ -37,9 +41,8 @@ final class NoutSlider extends SeekBar {
         setProgressBackgroundTintList(null);
         setProgressDrawable(track);
         setThumbTintList(null);
-        boolean thor = context instanceof NoutActivity && ((NoutActivity) context).thorBuild();
-        thumbWidth = pixels(thor ? 5 : 3);
-        thumbHeight = pixels(thor ? 24 : 20);
+        thumbWidth = pixels(thor ? 4 : 3);
+        thumbHeight = pixels(thor ? 19 : 20);
         setThumb(rectangle(thumbWidth, thumbHeight, value));
         setSplitTrack(false);
     }
@@ -68,9 +71,9 @@ final class NoutSlider extends SeekBar {
         float live = origin + direction * width * liveProgress / getMax();
         float centerY = (getHeight() + getPaddingTop() - getPaddingBottom()) * .5f;
         float top = centerY - trackHeight * .5f;
-        paint.setColor(0xff4b6266);
+        paint.setColor(railColor);
         canvas.drawRect(left, top, right, top + trackHeight, paint);
-        paint.setColor(NoutActivity.ACTIVE);
+        paint.setColor(activeColor);
         canvas.drawRect(Math.min(live, origin), top, Math.max(live, origin), top + trackHeight, paint);
         canvas.drawRect(live - thumbWidth * .5f, centerY - thumbHeight * .5f,
                 live + thumbWidth * .5f, centerY + thumbHeight * .5f, paint);

@@ -34,11 +34,25 @@
             <tr><th scope="row">Wavesets</th><td>Groups of measured waveform cycles. Use repeats and stride to rearrange their movement.</td></tr>
             <tr><th scope="row">Formant</th><td>Pitch-synchronous playback for voiced material. Change pitch and vowel color independently.</td></tr>
             <tr><th scope="row">Pulsar</th><td>A train of short, windowed sample fragments. Pulse rate sets their repetition and Form shapes their duration. Choose a window below the preview.</td></tr>
+            <tr><th scope="row">Feedback</th><td>Recirculates an impulse, ring fragment, noise burst, or impact in its own delay. Move the head around the rings to bend the delay time.</td></tr>
+            <tr><th scope="row">Fissure</th><td>A playable physical noise body on each head. Strike a plate, spring, or rattle, apply pressure until it cracks, and pull past sound into a fracture.</td></tr>
           </tbody>
         </table>
         <p>Grains and Pulsar apply automatic gain makeup before the head sends. Grains uses window shape and the amount of overlap. Pulsar uses window shape and pulse width. Sparse grains and pulse gaps still leave space in the sound.</p>
 
+        <h3 id="feedback">Playing Feedback</h3>
+        <p>Select <strong>Feedback</strong> for a head, then tap <strong>Inject</strong>. The button also gives a short audition when transport is paused. In <strong>Edit Engine</strong>, choose <strong>Impulse</strong> for a generated pulse, <strong>Ring</strong> for a fragment from the head’s current position on its nearest ring, <strong>Noise Burst</strong> for a short stereo hiss, or <strong>Impact</strong> for a struck two-mode resonator.</p>
+        <p><strong>Time</strong> sets the base delay. Drag or use the left stick to bend it, and record that movement with the regular motion controls. <strong>Regen</strong> feeds the sound back into the buffer, <strong>Drive</strong> pushes the injection into saturation, and <strong>Damp</strong> removes high frequencies from each repeat. At high regeneration the loop can sustain or grow. <strong>Cut Feedback</strong> clears that head’s buffer. The head still uses the mixer and its FX sends.</p>
+
+        <p><strong>Threshold</strong> can inject the selected source automatically. Feedback compares the threshold with <strong>Regen</strong> plus energy from ring movement. Start playback with Regen above Threshold for an automatic injection, or move a ring across the threshold while playing. At rest, raising Regen or lowering Threshold through the current Regen value gives a short audition. After a trigger or <strong>Cut Feedback</strong>, let the drive fall below the threshold before crossing it again. Set Threshold to <strong>Off</strong> for manual injection.</p>
+
+        <h3 id="fissure">Playing Fissure</h3>
+        <p>Choose <strong>Fissure</strong> on the <strong>Engine</strong> tab. Touch a ring or press <strong>Strike</strong> to excite the body. Moving around the ring changes pressure, and moving between rings changes where the modeled structure takes the load. A fast drag or stick move adds energy. Record and loop these motions from <strong>Deck</strong>.</p>
+        <p><strong>Fracture</strong> forces the structure to break. Turn up <strong>Memory</strong> to hear part of its recent sound pulled backward through the break. <strong>Damp</strong> quiets that head. In <strong>Edit Engine</strong>, choose <strong>Plate</strong>, <strong>Spring</strong>, or <strong>Rattle</strong>. <strong>Mass</strong> changes the body’s pitch, <strong>Edge</strong> changes the attack and cracks, and <strong>Decay</strong> sets how long the body rings. High <strong>Pressure</strong> can continue to excite a body after a strike. <strong>Threshold</strong> automatically strikes the body when Pressure and ring movement cross it. The drive must fall back below the threshold to rearm. <strong>Off</strong> keeps the manual Strike, Fracture, and ring-tap gestures. The faders are available to MIDI Learn and the LFOs.</p>
+
         <h2 id="zones">FX Zones</h2>
+        <p>On <strong>FX → FX Zones</strong>, <strong>Plane</strong> is the original four-zone field. Tap it to switch to <strong>Volume</strong>, a nine-zone 3D Voronoi field. The eight outer sites occupy the corners of a rounded cube around <strong>A · Dry</strong> at the center. Colors follow the effect weights on the rounded shell. The brighter slice shows the blend at the selected head’s depth.</p>
+        <p>Move X/Y on the upper display and use <strong>DEPTH</strong> on the lower display to change Z. X and Y stay fixed until the cursor reaches the rounded boundary. <strong>Rec</strong> captures all three axes in Volume. With <strong>Edit Field</strong> on, touch a colored letter to select its site, drag it for X/Y, and use <strong>DEPTH</strong> for that site’s Z. Your project remembers each field’s settings and gestures.</p>
         <p>The colored dots <strong>A–D</strong> mark the effect centers. The numbered squares show each head’s mix position. The selected square is bright and turns coral while you record its FX motion.</p>
         <p>Move a head’s square by dragging in the field or using the right stick. Its position sets how the four effects blend. The head’s <strong>FX Zones send</strong> sets how much of its signal goes through that blend. Adjust the sends for all four heads on <strong>FX → Sends</strong>.</p>
         <ul>
@@ -58,7 +72,7 @@
 
       <aside class="toc" aria-label="Manual navigation">
         <div class="toc-section"><h2>Manual</h2><a href="index.html">Start</a><a href="interface.html">Interface</a><a href="playing.html">Playing</a><a href="sound.html" aria-current="page">Sound &amp; FX</a><a href="capture.html">Capture</a></div>
-        <div class="toc-section"><h2>On this page</h2><a href="#sources">Load your own sounds</a><a href="#engines">Playback engines</a><a href="#zones">FX Zones</a><a href="#output">Mixer and output</a><a href="#output-rate">Output sample rate</a></div>
+        <div class="toc-section"><h2>On this page</h2><a href="#sources">Load your own sounds</a><a href="#engines">Playback engines</a><a href="#fissure">Fissure</a><a href="#zones">FX Zones</a><a href="#output">Mixer and output</a><a href="#output-rate">Output sample rate</a></div>
       </aside>
     </div>
     <footer class="manual-footer"><a href="index.html">s3g NOUT manual</a> · <a href="https://github.com/s3g/s3g-nout/releases">APK releases</a></footer>

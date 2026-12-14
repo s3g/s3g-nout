@@ -2,7 +2,7 @@ package com.s3g.nout;
 
 /** Stable corner and parameter identifiers shared by project storage and the editor. */
 final class NoutLayerPatch {
-    static final int COUNT = 4;
+    static final int COUNT = NoutLayerVolume.COUNT;
     static final String[] CORNERS = {"Top left", "Top right", "Bottom left", "Bottom right"};
 
     enum Effect {
@@ -44,7 +44,10 @@ final class NoutLayerPatch {
         }
     }
 
-    static final Effect[] DEFAULTS = {Effect.DRY, Effect.STUTTER, Effect.SPOOL, Effect.RERUN};
+    static final Effect[] DEFAULTS = {Effect.DRY, Effect.STUTTER, Effect.SPOOL, Effect.RERUN,
+            Effect.DRY, Effect.DRY, Effect.DRY, Effect.DRY, Effect.DRY};
+    static final Effect[] VOLUME_DEFAULTS = {Effect.DRY, Effect.STUTTER, Effect.SPOOL, Effect.RERUN,
+            Effect.FILTER, Effect.ROTARY, Effect.PITCH, Effect.BLUR, Effect.STUTTER};
     static final String[] FILTER_RESPONSES = {"Low-pass", "Band-pass", "High-pass"};
 
     static final class Parameter {

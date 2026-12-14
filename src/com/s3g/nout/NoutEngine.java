@@ -4,14 +4,19 @@ import java.util.Arrays;
 
 /** The audio thread owns the render state. Cursors are published for the deck. */
 final class NoutEngine {
-    static final int COUNT = 4;
+    static final int COUNT = 6;
+    static final int FIELD_ENGINES = NoutTerrain.ENGINES.length;
+    private static final float FIELD_EPSILON = .00015f;
+    private static final NoutPlayback.Mode[] FIELD_MODES = {NoutPlayback.Mode.LOOP, NoutPlayback.Mode.GRAINS,
+            NoutPlayback.Mode.WAVESETS, NoutPlayback.Mode.FORMANT, NoutPlayback.Mode.PULSAR};
     static final int BLOCK = 256;
-    static final int READER_FRAME_FIELDS = 11;
+    static final int READER_FRAME_FIELDS = 7 + COUNT;
     static final int LOOP_HEADER_FIELDS = COUNT * 5 + 2, LOOP_FRAME_FIELDS = 9 + COUNT * 2;
     static final int HEAD_MIN_DB = -48, HEAD_MAX_DB = 0;
     static final int DEFAULT_JOIN_MS = 3, MAX_JOIN_MS = 250, MAX_SEAM_DUCK = 75;
     static final int OUTPUT_MIN_DB = -18, OUTPUT_MAX_DB = 18, OUTPUT_DEFAULT_DB = 12;
-    private static final float[] DEFAULT_ANGLES = {.18f, .45f, .72f, .90f};
+    private static final float[] DEFAULT_ANGLES = {.18f, .45f, .72f, .90f, .32f, .59f};
+    static final float[] DEFAULT_RATES = {1f, .5f, -.5f, .75f, -.75f, .625f};
     // Grain demand is length in milliseconds multiplied by launches per second.
     private static final float OUTPUT_CEILING = 29_204f; // −1 dBFS
     private static final int FADE_TABLE_SIZE = 512;
@@ -86,6 +91,7 @@ final class NoutEngine {
         final double[] beforeSeek = new double[COUNT];
         final double[] previewPhase = new double[COUNT];
         volatile long cursor;
+        private volatile int cursorEF;
         volatile float radius;
         volatile int grainDensity;
         double motionPhase;
@@ -112,7 +118,8 @@ final class NoutEngine {
         final NoutFormant.Controls formant = new NoutFormant.Controls();
         final NoutPulsar.Reader pulsar;
         int formantMask, waveMask, waveSeekWait, previewRemaining;
-        int pulsarReset, stretchReset;
+        int pulsarReset, stretchReset, exciterReset, exciterEvent, phaseRevision;
+        final NoutPlayback.ExciterGate exciterGate = new NoutPlayback.ExciterGate();
         void resetStretch() {
             stretchReset++;
             for (NoutStretch.Reader reader : stretch) reader.reset();
@@ -142,11 +149,39 @@ final class NoutEngine {
         }
 
         float phaseOf(int layer) {
-            return ((cursor >>> (layer * 16)) & 0xffffL) / 65536f;
+            long phases = layer < 4 ? cursor : cursorEF;
+            return ((phases >>> ((layer & 3) * 16)) & 0xffffL) / 65536f;
+        }
+    }
+
+    private static final class FieldHead {
+        final Head[] readers = new Head[FIELD_ENGINES];
+        final float[] target = new float[NoutLayerPatch.COUNT], gain = new float[FIELD_ENGINES];
+        final float[] held = new float[FIELD_ENGINES];
+        final boolean[] awake = new boolean[FIELD_ENGINES];
+        NoutPlayback.Settings manual;
+        volatile boolean mapped;
+        boolean holding, mappingOut;
+        volatile long shown = 1023;
+        int revision;
+        float handAngle = -1;
+
+        FieldHead(int index, NoutPerformance performance, Head primary) {
+            readers[0] = primary;
+            for (int i = 1; i < readers.length; i++) {
+                readers[i] = new Head(index + i * COUNT, performance);
+                readers[i].pulsarReset = Integer.MIN_VALUE;
+            }
+            gain[0] = 1;
+            manual = primary.settings;
         }
     }
 
     final Head[] heads = new Head[COUNT];
+    private final FieldHead[] fieldHeads;
+    private final float[] fieldBuffer = new float[BLOCK * 2];
+    private NoutTerrain engineField;
+    private float fieldBlendStep;
     final float[] nativeMotion;
     private final double[] blockMotionEnd = new double[COUNT];
     private final double[] readerFrames;
@@ -157,8 +192,8 @@ final class NoutEngine {
     private final float[] join = new float[COUNT], joinStart = new float[COUNT], joinStep = new float[COUNT];
     private int joinMs = DEFAULT_JOIN_MS;
     private float duckTarget, duck, duckStart, duckStep;
-    private final float[] sourceGain = {1, 1, 1, 1};
-    private final float[] sourceTarget = {1, 1, 1, 1};
+    private final float[] sourceGain = {1, 1, 1, 1, 1, 1};
+    private final float[] sourceTarget = {1, 1, 1, 1, 1, 1};
     private final float[] sourceStep = new float[COUNT];
     private final int[] grainDemand = new int[COUNT];
     private int grainLimit;
@@ -166,6 +201,22 @@ final class NoutEngine {
     private final float[] mix = new float[BLOCK * 2], routedMix = new float[BLOCK * 2];
     private float[] headMix = mix;
     private final NoutEffects effects;
+    private final boolean[] terrainFollow = new boolean[COUNT];
+    private boolean terrainActive;
+
+    void setTerrain(NoutTerrain layout) {
+        terrainActive = layout != null;
+        effects.layers.setTerrain(layout);
+    }
+
+    void setTerrainFollow(int head, boolean follow) { terrainFollow[head] = follow; }
+
+    static float fieldPhase(Head head, float radius) {
+        int a = Math.max(0, Math.min(COUNT - 1, (int) radius));
+        int b = Math.min(COUNT - 1, a + 1);
+        float first = head.phaseOf(a);
+        return (float) wrap(first + angleDelta(head.phaseOf(b) - first) * (radius - a));
+    }
     private final double[] loopFrames;
     private final NoutPerformance performance;
     private int sampleRate, seekFrames, stretchHop, outputFrame;
@@ -187,18 +238,19 @@ final class NoutEngine {
 
     NoutEngine(NoutWave.Sample[] samples, NoutPerformance performance, NoutEffects.OutputBus outputBus) {
         this.performance = performance;
+        fieldHeads = performance.high ? new FieldHead[COUNT] : null;
         nativeMotion = performance.high ? new float[COUNT * BLOCK * 2] : null;
         readerFrames = performance.high ? new double[BLOCK * READER_FRAME_FIELDS] : null;
         loopFrames = performance.high ? new double[LOOP_HEADER_FIELDS + BLOCK * LOOP_FRAME_FIELDS] : null;
         effects = new NoutEffects(performance, outputBus);
         this.samples = samples.clone();
-        float[] rates = {1f, .5f, -.5f, .75f};
         for (int i = 0; i < COUNT; i++) {
             Head head = heads[i] = new Head(i, performance);
             head.manualRadius = head.radius = i;
-            head.rate = head.speed = rates[i];
+            head.rate = head.speed = DEFAULT_RATES[i];
             Arrays.fill(head.phase, defaultAngle(i));
             publish(head);
+            if (fieldHeads != null) fieldHeads[i] = new FieldHead(i, performance, head);
         }
         prepare(48_000);
     }
@@ -252,6 +304,7 @@ final class NoutEngine {
         outputFrame = 0;
         clockSlew = 220f / rate;
         spatialSlew = 160f / rate;
+        fieldBlendStep = (float) -Math.expm1(-BLOCK / (rate * .014));
         scrubVelocityAttack = smoothing(rate, 12);
         scrubVelocityBrake = smoothing(rate, 24);
         scrubMixAttack = smoothing(rate, 3);
@@ -268,7 +321,9 @@ final class NoutEngine {
             head.events.reset();
             head.audition.reset();
             head.cueWaves();
+            if (head.mode != head.settings.mode && head.settings.mode.isExciter()) head.exciterReset++;
             head.mode = head.settings.mode;
+            head.exciterGate.prepare(rate);
             applyLoopOptions(head, head.settings.loopOptions());
             head.formantMask = 0;
             head.formant.set(head.settings, rate);
@@ -305,6 +360,14 @@ final class NoutEngine {
             head.gain = 0;
             head.seekRemaining = 0;
         }
+        if (fieldHeads != null) for (FieldHead field : fieldHeads) {
+            for (int i = 1; i < FIELD_ENGINES; i++) {
+                Head reader = field.readers[i];
+                reader.pulsar.prepare(rate);
+                reader.formant.set(reader.settings, rate);
+                field.awake[i] = false;
+            }
+        }
         for (int ring = 0; ring < COUNT; ring++) updateSample(ring, samples[ring]);
     }
 
@@ -322,6 +385,7 @@ final class NoutEngine {
     void resetPosition(int index, float radius, float phase, float rate) {
         Head head = heads[index];
         head.manualRadius = head.radius = radius;
+        head.phaseRevision++;
         head.rate = head.speed = rate;
         head.radialHeld = head.angularHeld = head.scrubbing = head.auditioning = head.auditionCue = false;
         head.touchMix = 0;
@@ -346,6 +410,7 @@ final class NoutEngine {
         head.cueWaves();
         resetMotionAudition(head);
         head.resetStretch();
+        head.phaseRevision++;
         Arrays.fill(head.phase, wrap(phase));
         publish(head);
     }
@@ -408,6 +473,7 @@ final class NoutEngine {
                 }
                 if (waves) head.waveHandSeek = activeAudio;
             } else {
+                head.phaseRevision++;
                 System.arraycopy(head.phase, 0, head.beforeSeek, 0, COUNT);
                 head.seekRemaining = activeAudio ? seekFrames : 0;
                 head.events.cue();
@@ -487,15 +553,210 @@ final class NoutEngine {
     }
 
     void setPlayback(int index, NoutPlayback.Settings settings) {
-        Head head = heads[index];
+        FieldHead field = fieldHeads == null ? null : fieldHeads[index];
+        if (field != null) {
+            field.manual = settings;
+            if (field.mapped) {
+                prepareFieldPresets(field);
+                return;
+            }
+        }
+        applyPlayback(heads[index], settings);
+    }
+
+    private void applyPlayback(Head head, NoutPlayback.Settings settings) {
+        if (head.settings.mode != settings.mode) {
+            head.exciterEvent = 0;
+            head.exciterGate.reset();
+        } else if (settings.mode.isExciter()) {
+            head.exciterGate.controlsChanged(settings.exciterBase(settings.mode), settings.exciterThreshold(settings.mode));
+        }
         head.settings = settings;
         head.pitchRatio = (float) Math.pow(2, settings.pitch / 12.0);
         if (settings.mode == NoutPlayback.Mode.FORMANT) head.formant.set(settings, sampleRate);
         if (settings.mode == NoutPlayback.Mode.PULSAR) head.pulsar.set(settings.pulsar);
     }
 
+    void setEngineField(NoutTerrain layout) { engineField = layout; }
+
+    void setFieldMapped(int index, boolean mapped) {
+        if (fieldHeads == null) return;
+        FieldHead field = fieldHeads[index];
+        if (!mapped) {
+            field.mappingOut = field.mapped;
+            return;
+        }
+        field.mappingOut = false;
+        if (field.mapped) return;
+        field.mapped = true;
+        Arrays.fill(field.awake, false);
+        Arrays.fill(field.gain, 0);
+        field.gain[0] = 1;
+        field.shown = 1023;
+        prepareFieldPresets(field);
+    }
+
+    void setFieldHold(int index, boolean hold, boolean live) {
+        if (engineField == null || fieldHeads == null) return;
+        FieldHead field = fieldHeads[index];
+        if (hold && !field.holding) {
+            if (live) System.arraycopy(field.gain, 0, field.held, 0, FIELD_ENGINES);
+            else {
+                updateFieldTarget(index, field);
+                System.arraycopy(field.target, 0, field.held, 0, FIELD_ENGINES);
+                long packed = 0;
+                for (int i = 0; i < FIELD_ENGINES; i++) packed |= (long) Math.round(field.held[i] * 1023) << (i * 10);
+                field.shown = packed;
+            }
+        }
+        field.holding = hold;
+    }
+
+    long shownEngineMix(int index) { return fieldHeads == null ? 1023 : fieldHeads[index].shown; }
+
+    static float displayedEngineWeight(long packed, int mode) {
+        return ((packed >>> (mode * 10)) & 1023L) / 1023f;
+    }
+
+    NoutHeadVisual fieldVisual(int index, int mode) {
+        return fieldHeads == null || !fieldHeads[index].mapped || mode == 0 ? heads[index].visual : fieldHeads[index].readers[mode].visual;
+    }
+
+    private void prepareFieldPresets(FieldHead field) {
+        for (int i = 0; i < FIELD_ENGINES; i++) {
+            NoutPlayback.Settings preset = new NoutPlayback.Settings(field.manual);
+            preset.mode = FIELD_MODES[i];
+            applyPlayback(field.readers[i], preset);
+        }
+    }
+
+    private void updateFieldTarget(int index, FieldHead field) {
+        if (field.mappingOut) {
+            Arrays.fill(field.target, 0);
+            field.target[0] = 1;
+            return;
+        }
+        if (field.holding) {
+            System.arraycopy(field.held, 0, field.target, 0, FIELD_ENGINES);
+            return;
+        }
+        Head head = heads[index];
+        float radius = head.radialHeld ? head.manualRadius : head.radius;
+        float phase = head.angularHeld && head.handAngle >= 0 ? head.handAngle : fieldPhase(head, radius);
+        engineField.enginePair((radius + .5f) / COUNT, phase, field.target);
+    }
+
+    private boolean mapped(int index) {
+        return engineField != null && fieldHeads != null && fieldHeads[index].mapped;
+    }
+
+    private void primeFieldReader(Head reader, Head primary, NoutPlayback.Mode mode) {
+        reader.mode = mode;
+        reader.resetStretch();
+        resetPulsar(reader);
+        reader.events.reset();
+        reader.audition.reset();
+        reader.cueWaves();
+        reader.formantMask = 0;
+        reader.grainCuePending = mode == NoutPlayback.Mode.GRAINS;
+        reader.waveHandSeek = false;
+        reader.seekRemaining = 0;
+        reader.previewRemaining = sampleRate / 20;
+        reader.radius = primary.radius;
+        reader.speed = primary.speed;
+        reader.gain = primary.gain;
+        reader.panLeft = primary.panLeft;
+        reader.panRight = primary.panRight;
+        System.arraycopy(primary.phase, 0, reader.phase, 0, COUNT);
+        System.arraycopy(primary.phase, 0, reader.previewPhase, 0, COUNT);
+    }
+
+    private void renderField(int index, Head primary, boolean anySolo, boolean audition,
+                             boolean touched, boolean transport, HeadTaps taps) {
+        FieldHead field = fieldHeads[index];
+        float[] destination = headMix;
+        long packed = 0;
+        boolean reseek = field.revision != primary.phaseRevision;
+        boolean movingHand = primary.angularHeld && primary.handAngle >= 0;
+        boolean newHandPoint = movingHand && field.handAngle != primary.handAngle;
+        for (int i = 1; i < FIELD_ENGINES; i++) {
+            float previous = field.gain[i], next = field.target[i];
+            if (previous <= FIELD_EPSILON && next <= FIELD_EPSILON) {
+                field.awake[i] = false;
+                field.gain[i] = 0;
+                continue;
+            }
+            Head reader = field.readers[i];
+            if (!field.awake[i] || reseek) {
+                primeFieldReader(reader, primary, FIELD_MODES[i]);
+                field.awake[i] = true;
+            }
+            reader.manualRadius = primary.manualRadius;
+            reader.rate = primary.rate;
+            reader.level = primary.level;
+            reader.targetLeft = primary.targetLeft;
+            reader.targetRight = primary.targetRight;
+            reader.mute = primary.mute;
+            reader.solo = primary.solo;
+            reader.loop = primary.loop;
+            reader.motion = primary.motion;
+            reader.motionPhase = primary.motionPhase;
+            reader.radialHeld = primary.radialHeld;
+            reader.angularHeld = primary.angularHeld;
+            if (movingHand) {
+                float angle = primary.handAngle;
+                reader.handAngle = angle;
+                Arrays.fill(reader.phase, angle);
+                Arrays.fill(reader.previewPhase, angle);
+                if (newHandPoint && reader.mode == NoutPlayback.Mode.WAVESETS) reader.waveHandSeek = true;
+                if (newHandPoint && reader.mode == NoutPlayback.Mode.FORMANT) reader.previewRemaining = sampleRate / 20;
+            } else if (reader.mode != NoutPlayback.Mode.WAVESETS && !reader.settings.freeze
+                    && !reader.settings.pulsar.hold && !reader.settings.formantFreeze && !audition) {
+                System.arraycopy(primary.phase, 0, reader.phase, 0, COUNT);
+            }
+            headMix = fieldBuffer;
+            Arrays.fill(fieldBuffer, 0);
+            renderHead(index, reader, anySolo, audition, touched, transport, taps);
+            float gain = addFieldVoice(destination, previous, next);
+            field.gain[i] = gain;
+            packed |= (long) Math.round(gain * 1023) << (i * 10);
+        }
+        field.revision = primary.phaseRevision;
+        field.handAngle = movingHand ? primary.handAngle : -1;
+        headMix = fieldBuffer;
+        Arrays.fill(fieldBuffer, 0);
+        renderHead(index, primary, anySolo, audition, touched, transport, taps);
+        field.gain[0] = addFieldVoice(destination, field.gain[0], field.target[0]);
+        field.shown = packed | Math.round(field.gain[0] * 1023);
+        headMix = destination;
+        if (field.mappingOut && packed == 0) {
+            field.mappingOut = false;
+            field.mapped = false;
+            applyPlayback(primary, field.manual);
+        }
+    }
+
+    private float addFieldVoice(float[] destination, float before, float target) {
+        float end = before + (target - before) * fieldBlendStep;
+        float step = (end - before) / BLOCK;
+        for (int i = 0; i < fieldBuffer.length; i += 2) {
+            before += step;
+            destination[i] += fieldBuffer[i] * before;
+            destination[i + 1] += fieldBuffer[i + 1] * before;
+        }
+        return end;
+    }
+
+    void triggerExciter(int index, NoutPlayback.Mode mode, int event) {
+        Head head = heads[index];
+        if (mode.isExciter() && head.settings.mode == mode) {
+            head.exciterEvent = event == NoutPlayback.DAMP ? event : head.exciterEvent | event;
+        }
+    }
+
     void setCuePosition(int index, float phase) {
         Head head = heads[index];
+        head.phaseRevision++;
         Arrays.fill(head.phase, wrap(phase));
         publish(head);
     }
@@ -551,6 +812,16 @@ final class NoutEngine {
             int demand = 0;
             if (active) {
                 if (settings.mode == NoutPlayback.Mode.GRAINS) demand = settings.size * settings.density;
+                if (mapped(index)) {
+                    FieldHead field = fieldHeads[index];
+                    if (field.target[1] > FIELD_EPSILON || field.gain[1] > FIELD_EPSILON) demand = settings.size * settings.density;
+                    if (field.target[2] > FIELD_EPSILON || field.gain[2] > FIELD_EPSILON) budget -= performance.wavesCost;
+                    if (field.target[3] > FIELD_EPSILON || field.gain[3] > FIELD_EPSILON) budget -= performance.formantCost;
+                    if (field.target[4] > FIELD_EPSILON || field.gain[4] > FIELD_EPSILON) {
+                        budget -= performance.pulsarCost;
+                        pulsarHeads++;
+                    }
+                }
                 if (settings.mode == NoutPlayback.Mode.FORMANT) budget -= performance.formantCost;
                 if (pulsing) {
                     budget -= performance.pulsarCost;
@@ -608,6 +879,16 @@ final class NoutEngine {
         duckStep = (duck - duckStart) / BLOCK;
         boolean anySolo = false;
         for (Head head : heads) anySolo |= head.solo;
+        if (terrainActive) {
+            for (int i = 0; i < COUNT; i++) {
+                if (!terrainFollow[i]) continue;
+                float radius = heads[i].radius;
+                effects.layers.move(i, (radius + .5f) / COUNT, fieldPhase(heads[i], radius), true);
+            }
+        }
+        if (engineField != null && fieldHeads != null) {
+            for (int i = 0; i < COUNT; i++) if (mapped(i)) updateFieldTarget(i, fieldHeads[i]);
+        }
         planOverlap(transport, touchedHeads, anySolo);
         effects.begin(transport, inputGain);
         int wanted = 0, candidates = 0;
@@ -617,7 +898,7 @@ final class NoutEngine {
                 boolean touched = (touchedHeads & (1 << index)) != 0;
                 if (!transport && !touched && !head.auditioning) continue;
                 stageMotion(index, head, isAudition(head, transport));
-                if (taps != null && canUseTap(head, anySolo)) {
+                if (taps != null && !mapped(index) && canUseTap(head, anySolo)) {
                     wanted |= 1 << index;
                     if (transport && !touched && canOwnHead(index, head)) {
                         int offset = head.mode == NoutPlayback.Mode.GRAINS ? COUNT : 0;
@@ -652,7 +933,9 @@ final class NoutEngine {
                 }
             } else {
                 if (isolated) Arrays.fill(routedMix, 0);
-                renderHead(index, head, anySolo, isAudition(head, transport), touched, transport, taps);
+                boolean audition = isAudition(head, transport);
+                if (mapped(index)) renderField(index, head, anySolo, audition, touched, transport, taps);
+                else renderHead(index, head, anySolo, audition, touched, transport, taps);
             }
             boolean direct = nativeHead && directTaps;
             if (compareTap) taps.selectTap(index, grains, direct ? null : routedMix, !nativeHead);
@@ -865,6 +1148,10 @@ final class NoutEngine {
                     firstReaderFrame = lastReaderFrame = -1;
                 }
                 head.mode = settings.mode;
+                if (head.mode.isExciter()) {
+                    head.exciterReset++;
+                    head.visual.feedback = head.visual.fissure = 0;
+                }
                 nativeReader = taps != null && taps.nativeReader(head.mode);
                 applyLoopOptions(head, loopOptions);
                 switching = false;
@@ -897,6 +1184,7 @@ final class NoutEngine {
             boolean wavesetEngine = head.mode == NoutPlayback.Mode.WAVESETS;
             boolean formantEngine = head.mode == NoutPlayback.Mode.FORMANT;
             boolean pulsarEngine = head.mode == NoutPlayback.Mode.PULSAR;
+            boolean exciter = head.mode.isExciter();
             if (moveAngle && !wavesetEngine && !head.grainCuePending) {
                 if (loopEngine && performance.high) targetMotionScrub(head, motionAngle);
                 else if (loopEngine) renderMotionAudition(head, radius, motionAngle);
@@ -905,7 +1193,7 @@ final class NoutEngine {
             }
             if (motionStep > 0) motionPhase = wrap(motionPhase + motionStep);
 
-            boolean running = audition || head.rate != 0 || head.angularHeld || pulsarEngine;
+            boolean running = audition || head.rate != 0 || head.angularHeld || pulsarEngine || exciter;
             boolean preview = !loopEngine && (head.previewRemaining > 0 || head.grainCuePending || head.waveHandSeek);
             boolean sounding = audition ? touched : (running || scratch || preview);
             float level = enabled && !switching && sounding ? head.level : 0;
@@ -970,6 +1258,18 @@ final class NoutEngine {
                         renderFormant(head, phase, radius, gain, destination);
                     }
                 } else head.formantMask = 0;
+            } else if (exciter) {
+                if (nativeReader) {
+                    if (firstReaderFrame < 0) firstReaderFrame = frame;
+                    lastReaderFrame = frame;
+                    float angle = head.angularHeld ? head.handAngle : motionAngle;
+                    int gesture = head.angularHeld || head.radialHeld ? 1 : moveAngle || moveRadius ? 2 : 0;
+                    int event = head.exciterGate.advance(sampleRate, radius, angle, gesture,
+                            settings.exciterBase(head.mode), settings.exciterThreshold(head.mode),
+                            head.exciterEvent, !switching && enabled && (transport || touched));
+                    stageReader(frame, head, phase, radius, head.gain, head.exciterGate.motion(), angle, event);
+                    head.exciterEvent = 0;
+                }
             } else if (pulsarEngine) {
                 head.pulsarMakeup += (pulsarMakeup - head.pulsarMakeup) * clockSlew;
                 float gain = head.gain * head.pulsarMakeup;
@@ -1086,6 +1386,8 @@ final class NoutEngine {
                 sourceGain, sourceStep, pulsarOverlap, headMix);
         switch (head.mode) {
             case PULSAR: head.visual.pulsar = visual; break;
+            case FEEDBACK: head.visual.feedback = (int) visual; break;
+            case FISSURE: head.visual.fissure = (int) visual; break;
             case FORMANT: head.visual.formant = (int) visual; break;
             case WAVESETS: head.visual.waves = visual; break;
             default: break;
@@ -1442,9 +1744,11 @@ final class NoutEngine {
 
     private static void publish(Head head) {
         long value = 0;
-        for (int i = 0; i < COUNT; i++) {
+        for (int i = 0; i < 4; i++) {
             value |= ((long) (head.phase[i] * 65536) & 0xffffL) << (i * 16);
         }
+        head.cursorEF = ((int) (head.phase[4] * 65536) & 0xffff)
+                | (((int) (head.phase[5] * 65536) & 0xffff) << 16);
         head.cursor = value;
     }
 }

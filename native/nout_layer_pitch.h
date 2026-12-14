@@ -54,7 +54,7 @@ struct PitchInput {
 // Waveform-aligned overlap-add on a decimated wet path, with native-rate unison.
 class LayerPitch {
     static constexpr int READER_MARGIN = 3, FILTER_INTERVAL = 16, ALIGN_POINTS = 12;
-    static constexpr int VOICE_COUNT = 16, MAX_WINDOW_MS = 120;
+    static constexpr int MAX_WINDOW_MS = 120;
     static constexpr float INVERSE_Q_A = 1.847759065f, INVERSE_Q_B = .765366865f;
     inline static const double MAX_RATIO = std::pow(2, 25.75 / 12);
 
@@ -149,7 +149,12 @@ private:
             if (hop == 0) {
                 outgoingLag = incomingLag = nominal;
                 outgoingRate = incomingRate = nextRate;
-                age = p.voice * nextHop / VOICE_COUNT;
+                const int head = p.voice / kLayerCorners, slot = p.voice % kLayerCorners;
+                constexpr int extra = kLayerCorners - kLayerPlaneCorners;
+                // Keep the launch phases of the original four slots.
+                age = slot < kLayerPlaneCorners
+                        ? (head * kLayerPlaneCorners + slot) * nextHop / (kNativeHeadCount * kLayerPlaneCorners)
+                        : (head * extra + slot - kLayerPlaneCorners) * nextHop / (kNativeHeadCount * extra);
             } else {
                 outgoingLag = incomingLag;
                 outgoingRate = incomingRate;

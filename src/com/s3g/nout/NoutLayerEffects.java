@@ -7,7 +7,8 @@ final class NoutLayerEffects {
         final int[] slots = new int[NoutLayerPatch.COUNT * 5];
         final float[] envelopes = new float[(NoutLayerPatch.COUNT + 1) * BLOCK * NoutEngine.COUNT
                 + NoutEngine.COUNT * 2 + 1];
-        int sounding, replaced;
+        long sounding;
+        int replaced;
     }
 
     static final class Settings {
@@ -47,21 +48,24 @@ final class NoutLayerEffects {
     private static final class Cursor {
         final float[][] weights = new float[NoutLayerPatch.COUNT][BLOCK];
         final float[] dry = new float[BLOCK], regionGains = new float[NoutLayerPatch.COUNT];
-        float x, y, targetX, targetY, nextX, nextY;
+        final float[] volumeGains = new float[NoutLayerPatch.COUNT];
+        float x, y, z = .5f, targetX, targetY, targetZ = .5f, nextX, nextY, nextZ = .5f;
         float blendX = Float.NaN, blendY = Float.NaN;
-        volatile float shownX, shownY;
+        volatile float shownX, shownY, shownZ = .5f;
         double motionFrame, duration;
         int sounding;
         NoutLayerMotion.Take motion;
         boolean held, looping;
 
-        void move(float horizontal, float vertical, boolean touching) {
+        void move(float horizontal, float vertical, float depth, boolean touching) {
+            targetZ = depth;
             targetX = horizontal;
             targetY = vertical;
             held = touching;
             if (held || !looping) {
                 shownX = targetX;
                 shownY = targetY;
+                shownZ = targetZ;
             }
         }
 
@@ -81,18 +85,24 @@ final class NoutLayerEffects {
             fieldBias = new float[NoutLayerField.COUNT];
     private NoutLayerField.Layout fieldLayout = NoutLayerField.DEFAULT;
     private boolean fieldMoving;
+    private NoutLayerVolume.Layout volumeLayout;
+    private NoutTerrain terrain;
+    private final Settings terrainSlots = new Settings();
+    private final float[] volumeCheck = new float[NoutLayerPatch.COUNT];
     private int rate;
     private int pitchStride = 2;
     private final boolean thor;
     private Settings settings = new Settings();
     private float smoothing;
-    private boolean visible, active, nativeProcessing;
+    private boolean visible, active, nativeProcessing, enabled = true;
     private NativePlan nativePlan;
 
     NoutLayerEffects() { this(NoutPerformance.STANDARD); }
 
     NoutLayerEffects(NoutPerformance performance) {
         thor = performance.high;
+        NoutLayerPatch.Effect[] effects = NoutLayerPatch.Effect.values();
+        for (int i = 0; i < effects.length; i++) terrainSlots.corners[i] = new NoutLayerPatch.Corner(effects[i]);
         cursors = new Cursor[thor ? NoutEngine.COUNT : 1];
         for (int i = 0; i < cursors.length; i++) cursors[i] = new Cursor();
         for (int i = 0; i < heads.length; i++) {
@@ -109,13 +119,18 @@ final class NoutLayerEffects {
         smoothing = (float) -Math.expm1(-1.0 / (rate * .009));
         if (!nativeProcessing) for (History head : heads) head.prepare(rate);
         for (int i = 0; i < slots.length; i++) {
-            slots[i].configure(settings.corners[i], rate, pitchStride, nativeProcessing);
+            slots[i].configure(activeSettings().corners[i], rate, pitchStride, nativeProcessing);
             slots[i].gain = 1;
         }
         System.arraycopy(targetAmount, 0, amount, 0, amount.length);
         for (Cursor cursor : cursors) {
             cursor.x = cursor.shownX = cursor.targetX;
             cursor.y = cursor.shownY = cursor.targetY;
+            cursor.z = cursor.shownZ = cursor.targetZ;
+            if (terrain != null || volumeLayout != null) {
+                mixSurface(cursor.x, cursor.y, cursor.z, cursor.regionGains);
+                System.arraycopy(cursor.regionGains, 0, cursor.volumeGains, 0, cursor.regionGains.length);
+            }
             cursor.blendX = Float.NaN;
         }
         for (int i = 0; i < fieldX.length; i++) {
@@ -127,6 +142,8 @@ final class NoutLayerEffects {
     }
 
     void show(boolean show) { visible = show; }
+
+    void enable(boolean enabled) { this.enabled = enabled; }
 
     void setAmount(int head, float mix) { targetAmount[head] = mix; }
 
@@ -140,19 +157,53 @@ final class NoutLayerEffects {
     }
 
     void move(float horizontal, float vertical, boolean touching) {
-        for (Cursor cursor : cursors) cursor.move(horizontal, vertical, touching);
+        for (Cursor cursor : cursors) cursor.move(horizontal, vertical, .5f, touching);
     }
 
     private Cursor cursor(int head) { return cursors[thor ? head : 0]; }
 
     void move(int head, float horizontal, float vertical, boolean touching) {
-        cursor(head).move(horizontal, vertical, touching);
+        move(head, horizontal, vertical, .5f, touching);
+    }
+
+    void move(int head, float horizontal, float vertical, float depth, boolean touching) {
+        cursor(head).move(horizontal, vertical, depth, touching);
     }
 
     void setMotion(int head, NoutLayerMotion.Take take, boolean play) { cursor(head).setMotion(take, play); }
 
     float shownX(int head) { return cursor(head).shownX; }
     float shownY(int head) { return cursor(head).shownY; }
+    float shownZ(int head) { return cursor(head).shownZ; }
+
+    void setTerrain(NoutTerrain layout) {
+        if (terrain == layout) return;
+        terrain = layout;
+        for (Cursor cursor : cursors) cursor.blendX = Float.NaN;
+    }
+
+    private Settings activeSettings() { return terrain == null ? settings : terrainSlots; }
+
+    private void mixSurface(float x, float y, float z, float[] gains) {
+        if (terrain == null) updateVolumeGains(x, y, z, gains);
+        else terrain.gains(x, y, gains);
+    }
+
+    void setVolumeLayout(NoutLayerVolume.Layout layout) {
+        if (!thor || layout == volumeLayout) return;
+        if (layout == null) {
+            for (Cursor cursor : cursors) {
+                cursor.blendX = Float.NaN;
+                java.util.Arrays.fill(cursor.regionGains, NoutLayerField.COUNT, cursor.regionGains.length, 0);
+            }
+        }
+        volumeLayout = layout;
+    }
+
+    private void updateVolumeGains(float x, float y, float z, float[] gains) {
+        NoutLayerVolume.position(x, y, z, fieldPoint);
+        NoutLayerVolume.gainsAt(volumeLayout, fieldPoint[0], fieldPoint[1], z, gains);
+    }
 
     void setFieldLayout(NoutLayerField.Layout layout) {
         if (!thor || layout == fieldLayout) return;
@@ -165,13 +216,17 @@ final class NoutLayerEffects {
     }
 
     boolean processingWet() {
+        if (!enabled) return false;
         for (int head = 0; head < targetAmount.length; head++) {
             if (targetAmount[head] <= 0) continue;
             Cursor cursor = cursor(head);
-            updateFieldGains(cursor, cursor.targetX, cursor.targetY);
-            for (int i = 0; i < slots.length; i++) {
-                if (settings.corners[i].effect != NoutLayerPatch.Effect.DRY
-                        && (cursor.looping || weight(cursor, i, cursor.targetX, cursor.targetY) > .0001f)) return true;
+            boolean continuous = terrain != null || volumeLayout != null;
+            if (continuous) mixSurface(cursor.targetX, cursor.targetY, cursor.targetZ, volumeCheck);
+            else updateFieldGains(cursor, cursor.targetX, cursor.targetY);
+            for (int i = 0; i < activeRegions(); i++) {
+                float level = continuous ? volumeCheck[i] : weight(cursor, i, cursor.targetX, cursor.targetY);
+                if (activeSettings().corners[i].effect != NoutLayerPatch.Effect.DRY
+                        && (cursor.looping || level > .0001f)) return true;
             }
         }
         return false;
@@ -190,14 +245,21 @@ final class NoutLayerEffects {
         return ((index & 1) == 0 ? 1 - x : x) * (index < 2 ? 1 - y : y);
     }
 
+    private int activeRegions() { return volumeLayout == null && terrain == null ? NoutLayerField.COUNT : slots.length; }
+
     boolean active() { return active; }
 
     void begin(boolean transport) {
+        if (!enabled) {
+            if (active && !nativeProcessing) for (History head : heads) head.reset();
+            active = false;
+            return;
+        }
         boolean needed = visible || fieldMoving || processingWet();
         if (!needed && active) {
             for (Cursor cursor : cursors) {
-                updateFieldGains(cursor, cursor.x, cursor.y);
-                for (int i = 0; i < slots.length; i++) {
+                if (volumeLayout == null && terrain == null) updateFieldGains(cursor, cursor.x, cursor.y);
+                for (int i = 0; i < activeRegions(); i++) {
                     needed |= slots[i].corner.effect != NoutLayerPatch.Effect.DRY
                             && weight(cursor, i, cursor.x, cursor.y) > .0001f;
                 }
@@ -212,7 +274,7 @@ final class NoutLayerEffects {
         if (nativeProcessing) nativePlan.replaced = 0;
         for (int i = 0; i < slots.length; i++) {
             Slot slot = slots[i];
-            NoutLayerPatch.Corner next = settings.corners[i];
+            NoutLayerPatch.Corner next = activeSettings().corners[i];
             if (slot.corner != next || !nativeProcessing && slot.corner.effect == NoutLayerPatch.Effect.PITCH
                     && slot.tone.pitch.stride != pitchStride) {
                 boolean replacing = slot.corner.effect != next.effect;
@@ -231,13 +293,14 @@ final class NoutLayerEffects {
             cursor.duration = cursor.looping ? cursor.motion.milliseconds * (rate / 1000.0) : 0;
             cursor.nextX = cursor.targetX;
             cursor.nextY = cursor.targetY;
+            cursor.nextZ = cursor.targetZ;
         }
         for (int frame = 0; frame < BLOCK; frame++) {
             if (fieldMoving) smoothFieldLayout();
             for (int region = 0; region < slots.length; region++) {
                 Slot slot = slots[region];
                 if (slot.corner.effect != NoutLayerPatch.Effect.DRY) {
-                    slot.gain = approach(slot.gain, slot.corner.effect == settings.corners[region].effect ? 1 : 0);
+                    slot.gain = approach(slot.gain, slot.corner.effect == activeSettings().corners[region].effect ? 1 : 0);
                 }
             }
             for (Cursor cursor : cursors) updateCursor(cursor, frame, transport);
@@ -246,6 +309,7 @@ final class NoutLayerEffects {
             if (!cursor.held) {
                 cursor.shownX = cursor.x;
                 cursor.shownY = cursor.y;
+                cursor.shownZ = cursor.z;
             }
         }
     }
@@ -257,23 +321,30 @@ final class NoutLayerEffects {
                 double phase = cursor.motionFrame / cursor.duration;
                 cursor.nextX = cursor.motion.at(cursor.motion.x, phase);
                 cursor.nextY = cursor.motion.at(cursor.motion.y, phase);
+                if (cursor.motion.z != null) cursor.nextZ = cursor.motion.at(cursor.motion.z, phase);
             }
             if (transport && ++cursor.motionFrame >= cursor.duration) cursor.motionFrame -= cursor.duration;
         }
         cursor.x = approach(cursor.x, cursor.nextX);
         cursor.y = approach(cursor.y, cursor.nextY);
-        updateFieldGains(cursor, cursor.x, cursor.y);
+        if (terrain != null || volumeLayout != null) {
+            cursor.z = approach(cursor.z, cursor.nextZ);
+            if ((frame & 15) == 0) mixSurface(cursor.x, cursor.y, cursor.z, cursor.volumeGains);
+            for (int i = 0; i < cursor.regionGains.length; i++) {
+                cursor.regionGains[i] = approach(cursor.regionGains[i], cursor.volumeGains[i]);
+            }
+        } else updateFieldGains(cursor, cursor.x, cursor.y);
         float wet = 0;
-        for (int region = 0; region < slots.length; region++) {
+        for (int region = 0; region < activeRegions(); region++) {
             Slot slot = slots[region];
             float level = slot.corner.effect == NoutLayerPatch.Effect.DRY ? 0
                     : weight(cursor, region, cursor.x, cursor.y) * slot.gain;
             cursor.weights[region][frame] = level;
             if (level >= .0001f) cursor.sounding |= 1 << region;
-            wet += thor ? level * level : level;
+            wet += thor && terrain == null ? level * level : level;
         }
         float dryWeight = Math.max(0, 1 - wet);
-        cursor.dry[frame] = thor ? (float) Math.sqrt(dryWeight) : dryWeight;
+        cursor.dry[frame] = thor && terrain == null ? (float) Math.sqrt(dryWeight) : dryWeight;
     }
 
     private void smoothFieldLayout() {
@@ -304,13 +375,14 @@ final class NoutLayerEffects {
         }
         for (int head = 0; head < NoutEngine.COUNT; head++) {
             Cursor cursor = cursor(head);
-            for (float[] weights : cursor.weights) {
-                System.arraycopy(weights, 0, nativePlan.envelopes, offset, BLOCK);
+            for (int region = 0; region < cursor.weights.length; region++) {
+                if (region < activeRegions()) System.arraycopy(cursor.weights[region], 0, nativePlan.envelopes, offset, BLOCK);
+                else java.util.Arrays.fill(nativePlan.envelopes, offset, offset + BLOCK, 0);
                 offset += BLOCK;
             }
             System.arraycopy(cursor.dry, 0, nativePlan.envelopes, offset, BLOCK);
             offset += BLOCK;
-            nativePlan.sounding |= cursor.sounding << (head * NoutLayerPatch.COUNT);
+            nativePlan.sounding |= (long) cursor.sounding << (head * NoutLayerPatch.COUNT);
         }
         System.arraycopy(amount, 0, nativePlan.envelopes, offset, amount.length);
         offset += amount.length;

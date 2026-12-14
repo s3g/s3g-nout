@@ -41,8 +41,19 @@ final class NoutInspector extends View {
             case WAVESETS: wavesets(canvas, head, sample); break;
             case FORMANT: formant(canvas, head, sample, phase); break;
             case PULSAR: pulsar(canvas, head); break;
+            case FEEDBACK: activity(canvas, "FEEDBACK", head.visual.feedback, index); break;
+            case FISSURE: activity(canvas, panels.fissureMaterialName(index), head.visual.fissure, index); break;
             default: loop(canvas, sample, phase); break;
         }
+    }
+
+    private void activity(Canvas canvas, String name, int energy, int head) {
+        label(canvas, name);
+        float middle = (top + bottom) * .5f, thickness = (bottom - top) * .08f;
+        paint.setColor(NoutActivity.MUTED);
+        canvas.drawRect(left, middle - thickness, right, middle + thickness, paint);
+        paint.setColor(NoutDeck.COLORS[head]);
+        canvas.drawRect(left, middle - thickness, left + (right - left) * energy / 255f, middle + thickness, paint);
     }
 
     private void label(Canvas canvas, String text) {

@@ -7,7 +7,6 @@ final class NoutLayerPitch {
     private static final int READER_MARGIN = 3;
     private static final int FILTER_INTERVAL = 16;
     private static final int ALIGN_POINTS = 12;
-    private static final int VOICE_COUNT = NoutEngine.COUNT * NoutLayerPatch.COUNT;
     private static final int MAX_WINDOW_MS = 120;
     private static final double MAX_RATIO = Math.pow(2, 25.75 / 12);
     private static final float INVERSE_Q_A = 1.847759065f, INVERSE_Q_B = .765366865f;
@@ -176,7 +175,11 @@ final class NoutLayerPitch {
             if (hop == 0) {
                 outgoingLag = incomingLag = nominal;
                 outgoingRate = incomingRate = nextRate;
-                age = p.voice * nextHop / VOICE_COUNT;
+                int head = p.voice / NoutLayerPatch.COUNT, slot = p.voice % NoutLayerPatch.COUNT;
+                int plane = NoutLayerField.COUNT, extra = NoutLayerPatch.COUNT - plane;
+                // Keep the launch phases of the original four slots.
+                age = slot < plane ? (head * plane + slot) * nextHop / (NoutEngine.COUNT * plane)
+                        : (head * extra + slot - plane) * nextHop / (NoutEngine.COUNT * extra);
             } else {
                 outgoingLag = incomingLag;
                 outgoingRate = incomingRate;

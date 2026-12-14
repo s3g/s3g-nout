@@ -1,0 +1,142 @@
+package com.s3g.midixy;
+
+import java.util.Arrays;
+
+/** One weighted Voronoi field for pitch and rest cells. */
+final class RoutSynthGeometry {
+    private static final int VERTICES = RoutSynth.FIELD_CELLS + 4;
+    private static final float[] EDGE_REST_X = {.055f, .085f, .942f, .902f};
+    private static final float[] EDGE_REST_Y = {.102f, .828f, .238f, .945f};
+
+    final int[] cells = new int[RoutSynth.FIELD_CELLS], count = new int[RoutSynth.FIELD_CELLS];
+    final float[] siteX = new float[RoutSynth.FIELD_CELLS], siteY = new float[RoutSynth.FIELD_CELLS];
+    final float[][] x = new float[RoutSynth.FIELD_CELLS][VERTICES];
+    final float[][] y = new float[RoutSynth.FIELD_CELLS][VERTICES];
+    private final float[] clipX = new float[VERTICES], clipY = new float[VERTICES];
+    private final float[] power = new float[RoutSynth.FIELD_CELLS];
+    private int scale = -1, octaves, sourceRevision;
+    private NoutCorpus corpus;
+    private float aspect, aspectSquared;
+    int size, revision;
+
+    boolean contains(int cell) { return cell >= 0 && cell < count.length && count[cell] > 0; }
+
+    void update(RoutSynth synth) {
+        if (scale == synth.scale && octaves == synth.octaves
+                && sourceRevision == synth.geometryRevision && aspect == synth.aspect && corpus == synth.corpus) return;
+        scale = synth.scale;
+        octaves = synth.octaves;
+        sourceRevision = synth.geometryRevision;
+        corpus = synth.corpus;
+        aspect = synth.aspect;
+        aspectSquared = aspect * aspect;
+        size = 0;
+        revision++;
+        Arrays.fill(count, 0);
+
+        int rows = synth.rows();
+        int regions = synth.regionCount();
+        for (int row = 0; row < rows; row++) {
+            int first = row * regions / rows;
+            int width = (row + 1) * regions / rows - first;
+            for (int col = 0; col < width; col++) {
+                int cell = first + col;
+                float x = (col + .5f + .15f * (float) Math.sin(row * 1.9 + col * 1.3)) / width;
+                float y = 1 - (row + .5f + .17f * (float) Math.cos(col * 1.7 + row)) / rows;
+                addSite(cell, x, y);
+            }
+        }
+        if (corpus == null || corpus.fixedEdgeRests) {
+            for (int i = 0; i < EDGE_REST_X.length; i++) {
+                addSite(RoutSynth.FIRST_REST + i, EDGE_REST_X[i], EDGE_REST_Y[i]);
+            }
+        }
+
+        for (int i = 0; i < size; i++) {
+            int cell = cells[i];
+            float nx = synth.cellX[cell], ny = synth.cellY[cell];
+            if (nx >= 0 && ny >= 0 && clearSite(cell, nx, ny, rows)) {
+                siteX[cell] = nx;
+                siteY[cell] = ny;
+            }
+        }
+        for (int i = 0; i < size; i++) {
+            int cell = cells[i];
+            float nearest = Float.POSITIVE_INFINITY;
+            for (int j = 0; j < size; j++) {
+                int other = cells[j];
+                if (other == cell) continue;
+                nearest = Math.min(nearest, distance(cell, siteX[other], siteY[other]));
+            }
+            // Bound weights by neighbor spacing so even a shrunken cell keeps its site.
+            power[cell] = .004f * synth.cellSize[cell] * nearest;
+        }
+        for (int i = 0; i < size; i++) buildCell(cells[i]);
+    }
+
+    private void addSite(int cell, float sx, float sy) {
+        cells[size++] = cell;
+        siteX[cell] = sx;
+        siteY[cell] = sy;
+    }
+
+    private void buildCell(int cell) {
+        float[] px = x[cell], py = y[cell];
+        px[0] = px[3] = py[0] = py[1] = 0;
+        px[1] = px[2] = py[2] = py[3] = 1;
+        int length = 4;
+        for (int i = 0; i < size && length > 0; i++) {
+            int other = cells[i];
+            if (other == cell) continue;
+            float ux = (siteX[other] - siteX[cell]) * aspectSquared;
+            float uy = siteY[other] - siteY[cell];
+            float cx = (siteX[other] + siteX[cell]) * .5f;
+            float cy = (siteY[other] + siteY[cell]) * .5f;
+            float offset = (power[cell] - power[other]) * .5f;
+            length = RoutVoronoi.clip(px, py, length, ux, uy, cx, cy, offset, clipX, clipY);
+        }
+        count[cell] = length;
+    }
+
+    int cellAt(float px, float py) {
+        if (px < 0 || px > 1 || py < 0 || py > 1) return RoutSynth.REST;
+        int closest = RoutSynth.REST;
+        float best = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < size; i++) {
+            int cell = cells[i];
+            float score = distance(cell, px, py) - power[cell];
+            if (score < best) {
+                closest = cell;
+                best = score;
+            }
+        }
+        return closest;
+    }
+
+    void move(RoutSynth synth, int cell, float px, float py) {
+        update(synth);
+        if (!contains(cell)) return;
+        float nx = clampSite(px), ny = clampSite(py);
+        if (!clearSite(cell, nx, ny, synth.rows())) return;
+        synth.cellX[cell] = nx;
+        synth.cellY[cell] = ny;
+        synth.geometryRevision++;
+    }
+
+    private boolean clearSite(int cell, float nx, float ny, int rows) {
+        float minimum = .176f / rows;
+        for (int i = 0; i < size; i++) {
+            int other = cells[i];
+            if (other == cell) continue;
+            if (distance(other, nx, ny) < minimum * minimum) return false;
+        }
+        return true;
+    }
+
+    private static float clampSite(float fraction) { return Math.max(.018f, Math.min(.982f, fraction)); }
+
+    private float distance(int cell, float px, float py) {
+        float dx = siteX[cell] - px, dy = siteY[cell] - py;
+        return dx * dx * aspectSquared + dy * dy;
+    }
+}

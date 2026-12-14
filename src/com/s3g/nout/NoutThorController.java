@@ -181,7 +181,7 @@ final class NoutThorController {
         // goes to the audio thread immediately, including on the first deflection.
         if (headGesture && !leftSuppressed) {
             float seconds = Math.min(.032f, Math.max(0, time - headTime) * .001f);
-            radius = Math.max(0, Math.min(3, radius - leftY * RING_SPEED * seconds));
+            radius = Math.max(0, Math.min(NoutEngine.COUNT - 1, radius - leftY * RING_SPEED * seconds));
             phase = wrap(phase + leftX * PHASE_SPEED * seconds);
         }
         headTime = time;

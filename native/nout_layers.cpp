@@ -444,7 +444,7 @@ void LayerDsp::begin(const LayerPlan* plan) {
 float LayerDsp::process(int index, float* samples, bool audible, const LayerPlan& plan) {
     auto& head = state_->heads[index];
     const auto& mix = plan.mixes[index];
-    const unsigned sounding = plan.sounding >> (index * kLayerCorners);
+    const unsigned sounding = static_cast<unsigned>(plan.sounding >> (index * kLayerCorners));
     float amount = plan.amount[index];
     const float target = plan.target[index];
     if (!audible || (amount == 0 && target == 0)) {

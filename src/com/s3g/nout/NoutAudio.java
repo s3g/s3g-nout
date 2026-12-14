@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.locks.LockSupport;
 
 final class NoutAudio {
@@ -64,6 +65,7 @@ final class NoutAudio {
     volatile boolean outputIdle;
     volatile int outputStarts;
     private volatile int auditionMask;
+    private final AtomicLongArray exciterPreviews = new AtomicLongArray(NoutEngine.COUNT);
     volatile int outputRate, bufferFrames, underruns;
     volatile int renderAveragePercent, renderPeakPercent, deadlineMisses;
     volatile boolean fast;
@@ -415,11 +417,43 @@ final class NoutAudio {
         LockSupport.unpark(thread);
     }
 
-    boolean auditioning() { return auditionMask != 0; }
+    boolean hasNativePlayback() { return nativeSession != null; }
+
+    void triggerExciter(int head, NoutPlayback.Mode mode, int event) {
+        if (!hasNativePlayback()) return;
+        command(() -> engine.triggerExciter(head, mode, event));
+        if (event != NoutPlayback.DAMP) previewExciter(head);
+    }
+
+    void previewExciter(int head) {
+        if (playing || !hasNativePlayback()) return;
+        error = "";
+        idleOpenFailed = false;
+        exciterPreviews.set(head, System.nanoTime() + 2_000_000_000L);
+        LockSupport.unpark(thread);
+    }
+
+    private int activeAuditions() {
+        int mask = auditionMask;
+        if (playing) return mask;
+        long now = System.nanoTime();
+        for (int head = 0; head < NoutEngine.COUNT; head++) {
+            long until = exciterPreviews.get(head);
+            if (until != 0 && until - now > 0) mask |= 1 << head;
+        }
+        return mask;
+    }
+
+    boolean auditioning() { return activeAuditions() != 0; }
 
     void stopAuditions() {
-        auditionMask = 0;
+        clearAuditions();
         LockSupport.unpark(thread);
+    }
+
+    private void clearAuditions() {
+        auditionMask = 0;
+        for (int head = 0; head < NoutEngine.COUNT; head++) exciterPreviews.set(head, 0);
     }
 
     private boolean outputWarm() { return keepOutputOpen && !idleOpenFailed; }
@@ -432,7 +466,7 @@ final class NoutAudio {
 
     private boolean outputNeeded(boolean oboe) {
         return !closed && (hasAudioToSend()
-                || oboeRequested == oboe && (playing || auditionMask != 0 || outputWarm()));
+                || oboeRequested == oboe && (playing || auditioning() || outputWarm()));
     }
 
     void play(boolean enabled) {
@@ -447,7 +481,7 @@ final class NoutAudio {
         spillOnPause = false;
         if (playing) error = "";
         playing = false;
-        auditionMask = 0;
+        clearAuditions();
         LockSupport.unpark(thread);
     }
 
@@ -468,7 +502,7 @@ final class NoutAudio {
         boolean mayReopen = true;
         while (!closed) {
             drainCommands();
-            if (!playing && auditionMask == 0 && !outputWarm()) {
+            if (!playing && !auditioning() && !outputWarm()) {
                 mayReopen = true;
                 LockSupport.park();
                 continue;
@@ -554,7 +588,7 @@ final class NoutAudio {
                         Log.i(AUDIO_LOG, "Audiohub dense-start reserve " + bufferFrames + " frames");
                     }
                     previousTransport = transport;
-                    int touched = selected ? auditionMask : 0;
+                    int touched = selected ? activeAuditions() : 0;
                     NoutTake take = transport || touched != 0 || hasAudioToSend() ? NoutTake.active : null;
                     renderBlock(buffer, transport, touched, NoutNative.AUDIO_TRACK, selected);
                     long takeStamp = take == null ? 0 : NoutTake.timeUs();
@@ -611,7 +645,7 @@ final class NoutAudio {
                 } else {
                     error = failure.getMessage() == null ? "Audio output unavailable" : failure.getMessage();
                     playing = false;
-                    auditionMask = 0;
+                    clearAuditions();
                     idleOpenFailed = true;
                 }
             } finally {
@@ -664,7 +698,7 @@ final class NoutAudio {
                 drainCommands();
                 boolean selected = oboeRequested;
                 boolean transport = selected && playing;
-                int touched = selected ? auditionMask : 0;
+                int touched = selected ? activeAuditions() : 0;
                 NoutTake take = transport || touched != 0 || hasAudioToSend() ? NoutTake.active : null;
                 renderBlock(buffer, transport, touched, NoutNative.OBOE, selected);
                 long takeStamp = take == null ? 0 : NoutTake.timeUs();
@@ -701,7 +735,7 @@ final class NoutAudio {
         if (performance.high) Arrays.fill(buffer, (short) 0);
         while (remaining > 0 && outputNeeded(false)) {
             drainCommands();
-            if (!performance.high) renderBlock(buffer, playing, auditionMask, NoutNative.AUDIO_TRACK, true);
+            if (!performance.high) renderBlock(buffer, playing, activeAuditions(), NoutNative.AUDIO_TRACK, true);
             int count = Math.min(remaining, buffer.length);
             int written = track.write(buffer, 0, count, AudioTrack.WRITE_NON_BLOCKING);
             if (written == AudioTrack.ERROR_DEAD_OBJECT && performance.high) throw new OutputDisconnected();

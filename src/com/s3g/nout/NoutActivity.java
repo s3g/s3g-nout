@@ -36,6 +36,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -68,13 +69,13 @@ public final class NoutActivity extends Activity {
     static final int SIDEBAR_INSET_DP = 10;
     private static final int SCREEN_PERMISSION = 4;
     private static final int OPEN_WAV = 1, MIC_PERMISSION = 2, IMPORT_LIBRARY = 3;
-    private static final float[] DEFAULT_RATES = {1f, .5f, -.5f, .75f};
+    private static final float[] DEFAULT_RATES = NoutEngine.DEFAULT_RATES;
     private static final int BACK = 0xff101719, BUTTON = 0xff233238;
     private static final int SECTION_RULE = 0xff3b5056;
     static final int PANEL = 0xff151e22;
     static final int INK = 0xffedf5f3, MUTED = 0xffa4b4b5, ACTIVE = 0xffb1f4da;
     static final int RECORD = 0xfff2af98;
-    private static final String[] DEMO_NAMES = {"Pulse", "Bell", "Dust", "Tone"};
+    private static final String[] DEMO_NAMES = {"Pulse", "Bell", "Dust", "Tone", "Wire", "Drone"};
     private static final String[] DRAG_NAMES = {"Drag both", "Radius only", "Angle only"};
 
     private enum MotionInput { NONE, UNCLAIMED, TOUCH, JOYSTICK }
@@ -84,10 +85,10 @@ public final class NoutActivity extends Activity {
     final String[] sourceNames = DEMO_NAMES.clone();
     private final float[] rates = DEFAULT_RATES.clone();
     private final float[] radii = new float[NoutEngine.COUNT], angles = new float[NoutEngine.COUNT];
-    private final NoutEngine.Motion[] motions = new NoutEngine.Motion[4];
-    private final boolean[] looping = new boolean[4];
-    private final boolean[] matching = new boolean[4];
-    private final Button[] headButtons = new Button[4], sourceButtons = new Button[4];
+    private final NoutEngine.Motion[] motions = new NoutEngine.Motion[NoutEngine.COUNT];
+    private final boolean[] looping = new boolean[NoutEngine.COUNT];
+    private final boolean[] matching = new boolean[NoutEngine.COUNT];
+    private final Button[] headButtons = new Button[NoutEngine.COUNT], sourceButtons = new Button[NoutEngine.COUNT];
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler();
     private final Runnable refresh = this::refreshStatus;
@@ -115,6 +116,7 @@ public final class NoutActivity extends Activity {
     private AtomicBoolean micStop;
     private NoutDeck deck;
     private NoutPanels panels;
+    NoutFieldScreen fieldScreen;
     private SharedPreferences prefs;
     private NoutStore store;
     private NoutStore.Project currentProject;
@@ -208,6 +210,7 @@ public final class NoutActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        deck.setRenderActive(true);
         warmthSuspendedByFocus = false;
         if (thorBuild()) {
             refreshOutputDevices();
@@ -224,6 +227,7 @@ public final class NoutActivity extends Activity {
 
     @Override protected void onStop() {
         started = false;
+        deck.setRenderActive(false);
         if (thorBuild()) audioManager.unregisterAudioDeviceCallback(outputDevices);
         panels.stopAutomation();
         refreshOutputWarmth();
@@ -237,6 +241,7 @@ public final class NoutActivity extends Activity {
             stopTabletTake();
             dismissCaptureDialog();
             deck.cancel();
+            if (fieldScreen != null) fieldScreen.cancelTouch();
             stopPlayback();
             stopPreview();
             if (micStop != null) micStop.set(true);
@@ -343,13 +348,17 @@ public final class NoutActivity extends Activity {
         root.setBackgroundColor(thor ? PANEL : BACK);
         if (!thor) root.setPadding(dp(6), dp(5), dp(6), dp(3));
         deck = new NoutDeck(this);
+        fieldScreen = thor ? new NoutFieldScreen(this, prefs) : null;
 
         LinearLayout sidebar = column();
-        if (thor) sidebar.setPadding(0, dp(5), 0, 0);
-        int inset = dp(SIDEBAR_INSET_DP);
+        if (thor) {
+            sidebar.setBackgroundColor(PanelStyle.BACK);
+            sidebar.setPadding(0, dp(6), 0, dp(4));
+        }
+        int inset = panelInset();
         LinearLayout transport = row();
-        transport.setPadding(inset, 0, inset, 0);
-        libraryButton = button("Library", this::showLibrary);
+        transport.setPadding(inset, thor ? dp(4) : 0, inset, 0);
+        libraryButton = button(thor ? "Browse" : "Library", this::showLibrary);
         projectsButton = button("Projects", browser::projects);
         captureButton = button("Capture", this::showCapture);
         updateCaptureButton();
@@ -360,16 +369,20 @@ public final class NoutActivity extends Activity {
                 audio.play(true);
                 updateButtons();
                 deck.invalidate();
+                if (fieldScreen != null) fieldScreen.redraw();
             } else notice("Audio focus unavailable");
         });
         play.setSoundEffectsEnabled(false);
-        for (Button action : new Button[]{libraryButton, projectsButton, captureButton, play}) {
+        Button[] order = thor ? new Button[]{play, libraryButton, projectsButton, captureButton}
+                : new Button[]{libraryButton, projectsButton, captureButton, play};
+        for (Button action : order) {
             distribute(transport, action);
         }
-        sidebar.addView(transport, new LinearLayout.LayoutParams(-1, -2));
+        if (thor) PanelStyle.action(play, PanelStyle.ACCENT, PanelStyle.BACK);
+        else sidebar.addView(transport, new LinearLayout.LayoutParams(-1, -2));
         panels = new NoutPanels(this, prefs, buildDeckControls());
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1, 0, 1);
-        panelParams.topMargin = dp(4);
+        panelParams.topMargin = thor ? 0 : dp(4);
         sidebar.addView(panels, panelParams);
 
         status = label("", 12, MUTED);
@@ -383,9 +396,11 @@ public final class NoutActivity extends Activity {
             LinearLayout info = row();
             info.setPadding(inset, 0, inset, 0);
             projectTitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            info.addView(projectTitle, new LinearLayout.LayoutParams(0, -1, 1));
-            info.addView(status, new LinearLayout.LayoutParams(0, -1, 7));
-            sidebar.addView(info, new LinearLayout.LayoutParams(-1, dp(25)));
+            info.addView(projectTitle, new LinearLayout.LayoutParams(0, -1, 2));
+            info.addView(status, new LinearLayout.LayoutParams(0, -1, 5));
+            sidebar.addView(info, new LinearLayout.LayoutParams(-1, dp(23)));
+            panelRule(sidebar, inset, 0);
+            sidebar.addView(transport, new LinearLayout.LayoutParams(-1, -2));
             thorControls = sidebar;
         } else {
             LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, dp(22));
@@ -407,10 +422,9 @@ public final class NoutActivity extends Activity {
 
         ViewGroup workspace;
         if (thor) {
-            ThorTopPair pair = new ThorTopPair();
-            pair.addView(deck);
-            pair.addView(panels.thorLayersPad(this));
-            workspace = pair;
+            FrameLayout stage = new FrameLayout(this);
+            stage.addView(fieldScreen, new FrameLayout.LayoutParams(-1, -1));
+            workspace = stage;
         } else {
             PanelPair pair = new PanelPair();
             pair.addView(deck);
@@ -420,6 +434,10 @@ public final class NoutActivity extends Activity {
         root.addView(workspace, new LinearLayout.LayoutParams(-1, -1));
         captureRoot = root;
         setContentView(root);
+        if (fieldScreen != null) {
+            fieldScreen.start();
+            panels.openTerrainControls();
+        }
         updateButtons();
         if (thor && started) {
             showThorPresentation();
@@ -650,13 +668,14 @@ public final class NoutActivity extends Activity {
         readout = label("", 13, MUTED);
         readout.setSingleLine();
         readout.setEllipsize(TextUtils.TruncateAt.END);
-        controls.addView(readout, new LinearLayout.LayoutParams(-1, dp(30)));
+        controls.addView(readout, new LinearLayout.LayoutParams(-1, dp(thorBuild() ? 25 : 30)));
         LinearLayout rateRow = row();
-        rateRow.addView(label("Rate", 14, INK));
+        rateRow.addView(label(thorBuild() ? "RATE" : "Rate", 14, INK));
         rateValue = label("", 14, ACTIVE);
         rateValue.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         rateRow.addView(rateValue, new LinearLayout.LayoutParams(0, -1, 1));
-        controls.addView(rateRow, new LinearLayout.LayoutParams(-1, dp(22)));
+        LinearLayout rateField = thorBuild() ? column() : controls;
+        rateField.addView(rateRow, new LinearLayout.LayoutParams(-1, dp(22)));
         rate = new NoutSlider(this);
         shownRate = Float.NaN;
         rate.setMax(160);
@@ -679,7 +698,7 @@ public final class NoutActivity extends Activity {
                 persistRate(selectedHead);
             }
         });
-        controls.addView(rate, new LinearLayout.LayoutParams(-1, dp(39)));
+        rateField.addView(rate, new LinearLayout.LayoutParams(-1, dp(thorBuild() ? 32 : 39)));
         mode = new NoutDropdown(this, "Drag mode", DRAG_NAMES, value -> {
             dragMode = value;
             updateButtons();
@@ -704,8 +723,21 @@ public final class NoutActivity extends Activity {
         motion = button("Loop off", () -> changeMotion(false));
         clear = button("Clear", () -> changeMotion(true));
         if (thorBuild()) {
+            panelRule(controls, 0, 4);
+            LinearLayout playback = row();
+            playback.addView(rateField, new LinearLayout.LayoutParams(0, -2, 4));
+            LinearLayout manual = row();
+            for (Button control : new Button[]{mode.button, reverse, normalRate}) distribute(manual, control);
+            ((LinearLayout.LayoutParams) mode.button.getLayoutParams()).weight = 1.45f;
+            ((LinearLayout.LayoutParams) reverse.getLayoutParams()).weight = 1.15f;
+            ((LinearLayout.LayoutParams) normalRate.getLayoutParams()).weight = .7f;
+            LinearLayout.LayoutParams manualSize = new LinearLayout.LayoutParams(0, -2, 6);
+            manualSize.leftMargin = dp(8);
+            playback.addView(manual, manualSize);
+            controls.addView(playback);
+            addSectionHeading(controls, "MOTION");
             LinearLayout performance = row();
-            for (Button control : new Button[]{mode.button, reverse, normalRate, motionMode, record, motion, clear}) {
+            for (Button control : new Button[]{motionMode, record, motion, clear}) {
                 distribute(performance, control);
             }
             controls.addView(performance);
@@ -755,8 +787,8 @@ public final class NoutActivity extends Activity {
             details.addView(sourceLabel, new LinearLayout.LayoutParams(-1, dp(24)));
             details.addView(sourceLevel, new LinearLayout.LayoutParams(-1, dp(24)));
             LinearLayout footer = row();
-            footer.addView(details, new LinearLayout.LayoutParams(0, dp(48), 5));
-            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, -2, 6);
+            footer.addView(details, new LinearLayout.LayoutParams(0, dp(48), 4));
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, -2, 7);
             actionParams.leftMargin = dp(8);
             footer.addView(sourceActions, actionParams);
             controls.addView(footer);
@@ -919,11 +951,33 @@ public final class NoutActivity extends Activity {
         updateButtons();
     }
 
+    void triggerExciter(int head, NoutPlayback.Mode mode, int event) {
+        if (event != NoutPlayback.DAMP && !prepareExciterAudition()) return;
+        audio.triggerExciter(head, mode, event);
+        updateButtons();
+    }
+
+    void previewExciter(int head) {
+        if (!audio.playing && prepareExciterAudition()) audio.previewExciter(head);
+    }
+
+    private boolean prepareExciterAudition() {
+        if (loading || micBusy()) return false;
+        stopPreview();
+        if (!audio.playing && !audio.auditioning() && !acquireAudioFocus()) return false;
+        if (!audio.playing) releaseFocusAfterPause = true;
+        return true;
+    }
+
     private void beginHeadGesture(int head, boolean radial, boolean angular, MotionInput input, long time) {
         if (input != MotionInput.JOYSTICK || head != selectedHead) selectHead(head);
         if (!audio.playing && !audio.auditioning()) stopPreview();
         if (audio.playing || audio.auditioning() || acquireAudioFocus()) {
             audio.audition(head, true);
+            if (input == MotionInput.TOUCH && panels.engineMode(head) == NoutPlayback.Mode.FISSURE) {
+                if (!audio.playing) releaseFocusAfterPause = true;
+                audio.triggerExciter(head, NoutPlayback.Mode.FISSURE, NoutPlayback.STRIKE);
+            }
         }
         if (take == null) return;
         claimMotionInput(input);
@@ -981,6 +1035,7 @@ public final class NoutActivity extends Activity {
             panels.selectLayersHead(head);
         }
         selectedHead = head;
+        if (fieldScreen != null) fieldScreen.refreshEditor();
         updateButtons();
         panels.refresh();
     }
@@ -1030,6 +1085,35 @@ public final class NoutActivity extends Activity {
     void controllerMoveLayers(float dx, float dy, long time) { panels.controllerMoveLayers(dx, dy, time); }
     void controllerCommitLayers() { panels.controllerCommitLayers(); }
     boolean controllerCenterLayers() { return panels.controllerCenterLayers(); }
+
+    void openTerrainControls() { if (panels != null) panels.openTerrainControls(); }
+    int soundMode(int head) { return panels == null ? 0 : panels.engineMode(head).ordinal(); }
+    int browserEngine(int head) { return soundMode(head); }
+    void loadSoundMode(int head, int slot, int mode) {
+        selectedSource = slot;
+        selectHead(head);
+        panels.setSoundEngine(head, mode);
+        float phase = audio.engine.heads[head].phaseOf(slot);
+        radii[head] = slot;
+        angles[head] = phase;
+        audio.seekHead(head, slot, phase);
+        prefs.edit().putFloat("radius" + head, slot).putFloat("angle" + head, phase).apply();
+        if (fieldScreen != null) fieldScreen.redraw();
+    }
+
+    void auditionSound() {
+        if (!controllerPositionReady()) return;
+        int head = selectedHead;
+        NoutPlayback.Mode mode = panels.engineMode(head);
+        if (mode.isExciter()) {
+            triggerExciter(head, mode, NoutPlayback.STRIKE);
+        } else if (audio.playing || prepareExciterAudition()) {
+            audio.audition(head, true);
+            ui.postDelayed(() -> audio.audition(head, false), 580);
+        }
+    }
+
+
     void cancelControllerLayerRecording(long time) { panels.cancelControllerLayerRecording(time); }
     void controllerRingsTouched() { if (thorController != null) thorController.ringsTouched(); }
     void controllerLayersTouched() { if (thorController != null) thorController.layersTouched(); }
@@ -1175,7 +1259,7 @@ public final class NoutActivity extends Activity {
                 int duration = prefs.getInt("length" + head, 0);
                 if (duration >= NoutMotionTake.MIN_MS && duration <= NoutMotionTake.MAX_MS) {
                     // The points key is the radius track in older saved takes.
-                    float[] radii = readMotionTrack("points" + head, 3f);
+                    float[] radii = readMotionTrack("points" + head, NoutEngine.COUNT - 1);
                     float[] angles = readMotionTrack("angles" + head, Math.nextDown(1f));
                     if (radii != null || angles != null) {
                         String groupId = prefs.getString("motionGroup" + head, null);
@@ -1358,7 +1442,7 @@ public final class NoutActivity extends Activity {
         });
     }
 
-    static boolean isDemo(String id) { return id != null && id.matches("demo-[0-3]"); }
+    static boolean isDemo(String id) { return id != null && id.matches("demo-[0-5]"); }
 
     private NoutStore.Entry demoEntry(int slot) {
         NoutWave.Sample sample = demos[slot];
@@ -1647,6 +1731,7 @@ public final class NoutActivity extends Activity {
 
     void openProject(String id) {
         deck.cancel();
+        if (fieldScreen != null) fieldScreen.cancelTouch();
         stopPlayback();
         work(id == null ? "New project" : "Open project", () -> {
             NoutStore.Project project = id == null ? null : store.project(id);
@@ -1776,8 +1861,8 @@ public final class NoutActivity extends Activity {
         projectTitle.setText(projectName());
         play.setText(audio.playing ? "Pause" : "Play");
         for (int i = 0; i < headButtons.length; i++) {
-            shade(headButtons[i], i == selectedHead, ACTIVE);
-            shade(sourceButtons[i], i == selectedSource, NoutDeck.COLORS[i]);
+            tab(headButtons[i], i == selectedHead, thorBuild() ? NoutDeck.COLORS[i] : ACTIVE);
+            tab(sourceButtons[i], i == selectedSource, NoutDeck.COLORS[i]);
             sourceButtons[i].setEnabled(!busy);
         }
         load.setEnabled(!busy && !loading);
@@ -1830,7 +1915,7 @@ public final class NoutActivity extends Activity {
         int nearest = Math.round(radius);
         int inner = (int) radius;
         int mix = Math.round((radius - inner) * 100);
-        String blend = mix == 0 || inner == 3 ? slotName(inner)
+        String blend = mix == 0 || inner == NoutEngine.COUNT - 1 ? slotName(inner)
                 : slotName(inner) + "→" + slotName(inner + 1) + " " + mix + "%";
         NoutEngine.Motion gesture = motions[selectedHead];
         String description = "";
@@ -1851,6 +1936,7 @@ public final class NoutActivity extends Activity {
         String shadowStatus = performance.high ? audio.nativeShadowStatus() : "";
         refreshOutputSettings();
         panels.refreshInspector();
+        if (fieldScreen != null) fieldScreen.redraw();
         updateReadout();
         if (audio.active && !audio.outputIdle) {
             outputLevel.setText("Peak " + dbFs(audio.engine.outputPeak) + "   ·   RMS " + dbFs(audio.engine.outputRms));
@@ -1901,30 +1987,43 @@ public final class NoutActivity extends Activity {
     static String slotName(int slot) { return String.valueOf((char) ('A' + slot)); }
     private static String speedText(float speed) { return String.format(Locale.US, "%.2f×", speed); }
     int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    int panelInset() { return dp(thorBuild() ? 18 : SIDEBAR_INSET_DP); }
     LinearLayout column() { LinearLayout part = new LinearLayout(this); part.setOrientation(LinearLayout.VERTICAL); return part; }
     LinearLayout row() { LinearLayout part = new LinearLayout(this); part.setGravity(Gravity.CENTER_VERTICAL); return part; }
     TextView label(String text, int size, int color) {
         TextView label = new TextView(this);
         label.setText(text);
-        label.setTypeface(Typeface.MONOSPACE);
+        label.setTypeface(thorBuild() ? PanelStyle.regular(this) : Typeface.MONOSPACE);
+        if (thorBuild()) label.setIncludeFontPadding(false);
         label.setTextSize(size);
-        label.setTextColor(color);
+        label.setTextColor(panelInk(color));
         label.setGravity(Gravity.CENTER_VERTICAL);
         return label;
     }
     void addSectionHeading(LinearLayout page, String title) {
-        View rule = new View(this);
-        rule.setBackgroundColor(SECTION_RULE);
-        rule.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
-        ruleParams.topMargin = dp(thorBuild() ? 3 : 6);
-        page.addView(rule, ruleParams);
+        panelRule(page, 0, dp(thorBuild() ? 4 : 6));
 
         TextView heading = label(title, 12, MUTED);
-        int headingPadding = dp(thorBuild() ? 2 : 4);
+        int headingPadding = dp(thorBuild() ? 3 : 4);
         heading.setPadding(0, headingPadding, 0, headingPadding);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) heading.setAccessibilityHeading(true);
         page.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    void panelRule(LinearLayout page, int inset, int space) {
+        View rule = new View(this);
+        rule.setBackgroundColor(thorBuild() ? PanelStyle.LINE : SECTION_RULE);
+        rule.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
+        ruleParams.setMargins(inset, space, inset, 0);
+        page.addView(rule, ruleParams);
+    }
+
+    private int panelInk(int color) {
+        if (!thorBuild()) return color;
+        if (color == ACTIVE) return PanelStyle.ACCENT;
+        if (color == MUTED) return PanelStyle.DIM;
+        return color == INK ? PanelStyle.TEXT : color;
     }
     Button button(String text, Runnable action) {
         Button button = new Button(this);
@@ -1936,7 +2035,8 @@ public final class NoutActivity extends Activity {
         button.setMinimumWidth(0);
         button.setPadding(dp(4), 0, dp(4), 0);
         button.setStateListAnimator(null);
-        button.setOnClickListener(view -> action.run());
+        if (thorBuild()) PanelStyle.typography(button);
+        if (action != null) button.setOnClickListener(view -> action.run());
         shade(button, false, ACTIVE);
         return button;
     }
@@ -1947,6 +2047,13 @@ public final class NoutActivity extends Activity {
         return button;
     }
     void shade(Button button, boolean selected, int color) {
+        if (thorBuild()) {
+            PanelStyle.action(button, selected ? panelInk(color) : PanelStyle.PANEL,
+                    selected ? PanelStyle.BACK : PanelStyle.TEXT);
+            button.setSelected(selected);
+            button.setAlpha(button.isEnabled() ? 1f : .48f);
+            return;
+        }
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x33ffffff),
                 new android.graphics.drawable.ColorDrawable(selected ? color : BUTTON), null));
@@ -1954,8 +2061,13 @@ public final class NoutActivity extends Activity {
         button.setSelected(selected);
         button.setAlpha(button.isEnabled() ? 1f : .48f);
     }
+
+    void tab(Button button, boolean selected, int color) {
+        if (thorBuild()) PanelStyle.tab(button, selected, panelInk(color));
+        else shade(button, selected, color);
+    }
     void distribute(LinearLayout row, Button button) {
-        LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(thorBuild() ? 40 : 44), 1);
+        LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(thorBuild() ? 42 : 44), 1);
         if (row.getChildCount() != 0) cell.leftMargin = dp(5);
         row.addView(button, cell);
     }

@@ -9,9 +9,8 @@ lower screen holds the controls.
 
 ![Square s3g NOUT performance capture showing the rings and FX Zones above the control panel and animated controller](docs/assets/thor-performance.png)
 
-The AYN Thor is the primary platform. The **experimental tablet build**,
-originally tested on the Samsung Galaxy Tab S (SM-T700), explores support for
-older Android hardware.
+The AYN Thor is the development target. The experimental Samsung Galaxy Tab S
+(SM-T700) build is archived.
 
 Development takes place here on GitHub. APK releases will be published here,
 with a pay-what-you-want edition planned for itch.io.
