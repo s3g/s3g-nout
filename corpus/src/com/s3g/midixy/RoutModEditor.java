@@ -69,11 +69,11 @@ final class RoutModEditor {
         body.addView(values, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout range = new LinearLayout(activity);
         values.addView(range, new LinearLayout.LayoutParams(-1, -2));
-        slider(range, "FROM", 0, 100, draft.low, value -> draft.low = value);
-        slider(range, "TO", 0, 100, draft.high, value -> draft.high = value);
+        slider(range, "FROM", 0, 100, draft.low, 0, value -> draft.low = value);
+        slider(range, "TO", 0, 100, draft.high, 100, value -> draft.high = value);
         LinearLayout offset = new LinearLayout(activity);
         values.addView(offset, new LinearLayout.LayoutParams(-1, -2));
-        slider(offset, "DEPTH", -100, 100, draft.depth, value -> draft.depth = value);
+        slider(offset, "DEPTH", -100, 100, draft.depth, 50, value -> draft.depth = value);
 
         RoutDialog.Builder builder = menu().setTitle(index < 0 ? "ADD MAPPING" : "EDIT MAPPING")
                 .setView(body).setNegativeButton("Back", (d, which) -> show())
@@ -139,9 +139,9 @@ final class RoutModEditor {
         body.addView(choices, new LinearLayout.LayoutParams(-1, -2));
         body.addView(range, new LinearLayout.LayoutParams(-1, -2));
         body.addView(offset, new LinearLayout.LayoutParams(-1, -2));
-        slider(range, "FROM", 0, 100, draft.low, value -> draft.low = value);
-        slider(range, "TO", 0, 100, draft.high, value -> draft.high = value);
-        slider(offset, "DEPTH", -100, 100, draft.depth, value -> draft.depth = value);
+        slider(range, "FROM", 0, 100, draft.low, 0, value -> draft.low = value);
+        slider(range, "TO", 0, 100, draft.high, 100, value -> draft.high = value);
+        slider(offset, "DEPTH", -100, 100, draft.depth, 50, value -> draft.depth = value);
         Button[] modes = new Button[RoutModulation.Mode.values().length];
         Runnable refresh = () -> {
             boolean rangeMode = draft.mode == RoutModulation.Mode.RANGE;
@@ -204,7 +204,7 @@ final class RoutModEditor {
         dialog.show();
     }
 
-    private void slider(LinearLayout row, String name, int min, int max, int value, IntConsumer change) {
+    private void slider(LinearLayout row, String name, int min, int max, int value, int initial, IntConsumer change) {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
         row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
@@ -213,6 +213,12 @@ final class RoutModEditor {
         label.setText(name + "  " + value + "%");
         column.addView(label);
         SeekBar slider = new SeekBar(activity);
+        Runnable reset = () -> {
+            if (slider.getProgress() == initial - min) return;
+            slider.setProgress(initial - min);
+            change.accept(initial);
+        };
+        BoxTouch.bind(column, reset, slider);
         slider.setContentDescription(name);
         slider.setMax(max - min);
         slider.setProgress(value - min);

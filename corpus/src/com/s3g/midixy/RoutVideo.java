@@ -45,7 +45,7 @@ final class RoutVideo {
                 problem = failure;
             }
             result.finished(saved, problem);
-        }, "NOUT video encoder").start();
+        }, "SLAB video encoder").start();
     }
 
     void stop() { stopping = true; }
@@ -69,7 +69,7 @@ final class RoutVideo {
                 while (!stopping) {
                     long now = System.nanoTime() / 1000;
                     if (video.screenLost(now)) {
-                        if (samples == 0) throw new IOException("NOUT's window is unavailable.");
+                        if (samples == 0) throw new IOException("SLAB's window is unavailable.");
                         break;
                     }
                     video.drawIfDue(now);

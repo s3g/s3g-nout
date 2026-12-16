@@ -237,10 +237,14 @@ final class RoutPercussion {
     }
 
     static float loopSpeed(float multiplier, int recordedBpm, int duration, int grid, Clock clock) {
+        return loopSpeed(multiplier, recordedBpm, duration, grid, clock.bpm);
+    }
+
+    static float loopSpeed(float multiplier, int recordedBpm, int duration, int grid, int currentBpm) {
         if (duration == 0) return multiplier;
         double step = grid == 0 ? 0 : 60000d / recordedBpm / divisions(grid);
         double length = step == 0 ? duration : Math.max(1, Math.round(duration / step)) * step;
-        return (float) (multiplier * clock.bpm / recordedBpm * duration / length);
+        return (float) (multiplier * currentBpm / recordedBpm * duration / length);
     }
 
     Hit hit(int pad, double now, double due, float velocity, float size, Generation source) {

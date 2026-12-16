@@ -31,6 +31,13 @@ final class GestureGroupMotion {
     boolean hasTake() { return translation.take != null; }
     int duration() { return hasTake() ? translation.take.duration : 0; }
 
+    void rewindPlaying(long time) {
+        if (!playing() || recording()) return;
+        translation.rewindPlaying(time);
+        shape.rewindPlaying(time);
+        refreshPose();
+    }
+
     void begin(float x, float y, long time) {
         if (recording()) return;
         if (!hasTake()) {

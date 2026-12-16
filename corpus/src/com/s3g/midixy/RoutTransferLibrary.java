@@ -60,7 +60,7 @@ final class RoutTransferLibrary implements RoutWebShare.Library {
     }
 
     @Override public String receive(String name, String relativeFolder, long length, InputStream input) throws IOException {
-        if (folder == null) throw new IOException("Choose a NOUT folder on the Thor.");
+        if (folder == null) throw new IOException("Choose a SLAB folder on the Thor.");
         if (RoutWebShare.isWav(name)) return folder.receiveSample(name, relativeFolder, length, input);
         // Transfer stores the archive. The existing Restore action validates and applies it.
         return folder.receive(name, length, input, RoutWebShare.isRecording(name));

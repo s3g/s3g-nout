@@ -106,8 +106,8 @@ async function refresh() {
   const [writable, ...rows] = (await request("/files")).split("\n");
   linked = writable === "1";
   byId("folder").textContent = linked
-    ? "WAVs go to s3g NOUT / Samples. Folder uploads keep their subfolders."
-    : "On the Thor, open SETUP → WEB TRANSFER → CHOOSE NOUT FOLDER and select Documents. Then reopen sharing and pair again.";
+    ? "WAVs go to Samples in your linked instrument folder. Folder uploads keep their subfolders."
+    : "On the Thor, open SETUP → WEB TRANSFER → CHOOSE SLAB FOLDER and select Documents. Then reopen sharing and pair again.";
   const files = rows.map(row => {
     const [id, bytes] = row.split("\t");
     return { id, bytes: Number(bytes), group: id[0], name: decodeURIComponent(id.slice(2)) };
@@ -228,7 +228,7 @@ byId("upload").addEventListener("submit", async event => {
     selection.textContent = "";
     await refresh();
     let summary = sent === 1 ? "Saved " + saved : sent + " files sent.";
-    if (sent > 1 && sampleDestination) summary += " Saved in s3g NOUT / Samples / " + folder + ".";
+    if (sent > 1 && sampleDestination) summary += " Saved in Samples / " + folder + ".";
     if (failed) summary += " " + failed + " could not be sent.";
     message(summary);
   } catch (error) {

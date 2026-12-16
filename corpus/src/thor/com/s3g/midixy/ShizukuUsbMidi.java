@@ -86,7 +86,7 @@ final class ShizukuUsbMidi implements RoutUsbMidi {
                     handler.post(() -> {
                         if (connection == this) finish(reply);
                     });
-                }, "NOUT USB MIDI").start();
+                }, "SLAB USB MIDI").start();
             }
 
             @Override public void onServiceDisconnected(ComponentName component) {

@@ -1,50 +1,23 @@
-# Developing s3g NOUT
+# Developing s3g SLAB
 
-## Build for the AYN Thor
+## Build Corpus for the AYN Thor
 
-Use Bash, JDK 17, Android SDK Platform 34, Build Tools 34.0.0, `zip`,
-CMake, and Android NDK `30.0.16248370`. Oboe is vendored. Set `JAVA_HOME` or
-`ANDROID_SDK_ROOT` if the tools live outside their standard locations.
+Use Bash, Zsh, JDK 17, Android SDK Platform 34, Build Tools 34.0.0, NDK
+30.0.16248370, and `zip`. Set `ANDROID_SDK_ROOT` if the SDK is outside its
+default location. FluCoMa and Eigen headers are included in `corpus/third_party`.
 
-```sh
-./scripts/build.sh
-adb install --no-streaming -r build/s3g-nout-release.apk
-```
+Run `./scripts/build.sh` from the repository root. It builds the same Corpus APK
+as `./scripts/build-thor.sh` and prints the path to the signed APK in `build/`.
+The package ID is `com.s3g.nout.thor`. Set `NOUT_DEBUG_KEYSTORE` to the existing
+Thor development key if it is outside `.debug/debug.keystore`. An in-place Android
+update requires the installed package's signing identity.
 
-Both `build.sh` and `build-thor.sh` build the `com.s3g.nout.thor` package.
+Install the printed APK with `adb install --no-streaming -r path/to/nout.apk`.
 
-A fresh checkout generates a local signing key under `.debug/`. An
-Android update must use the certificate of the installed package. Set
-`NOUT_KEYSTORE`, `NOUT_KEY_ALIAS`, `NOUT_STORE_PASSWORD`, and
-`NOUT_KEY_PASSWORD` to use a different signing configuration.
+## Checks
 
-## Audio checks
+Run `./corpus/scripts/test-material.sh` to exercise sample analysis and
+corpus playback. On the Thor, check an import, engine audition and load, and a
+Control Clip recording with touch and the controller.
 
-```sh
-./scripts/test-dsp-stress.sh
-bash ./scripts/test-native-host.sh
-./scripts/test-dsp-stress-android.sh
-```
-
-The Thor APK includes the native C++ engine and Oboe. Build the shared
-library separately with `./scripts/build-native.sh`. See the
-[native-audio roadmap](docs/native-audio-roadmap.md) for the migration
-history, compatibility constraints, and audio acceptance checks.
-
-## Archived tablet build
-
-Use `./scripts/build.sh --legacy-tablet` to recreate the experimental
-`com.s3g.nout` APK at `build/s3g-nout.apk`. Its app data and version
-sequence are separate from the Thor package.
-
-The [Audiohub overlay script](scripts/audiohub-overlay.py) is specific to
-the tested LineageOS 21 system library on the Samsung SM-T700. Its
-temporary overlay limits USB audio to 48 kHz. Use `status` to inspect the
-overlay or `remove` to restore the stock behavior. A reboot clears the
-overlay.
-
-## Manual
-
-The [manual](docs/index.html) is plain HTML and CSS. Preview it with
-`python3 -m http.server 8000 --directory docs`. GitHub Pages serves
-`main` from `/docs`.
+Preview the [manual](docs/index.html) with `python3 -m http.server 8000 --directory docs`.

@@ -11,7 +11,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.view.Gravity;
 import android.widget.SeekBar;
 
-/** ROUT slider styled to match the narrow vertical handles used by s3g NOUT. */
+/** ROUT slider styled to match the narrow vertical handles used by s3g SLAB. */
 final class RoutSlider extends SeekBar {
     private static final int ACTIVE = 0xff8ee6ce;
     private final Paint modPaint = new Paint(Paint.ANTI_ALIAS_FLAG);

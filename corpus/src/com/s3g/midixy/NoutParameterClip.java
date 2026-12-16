@@ -13,7 +13,8 @@ final class NoutParameterClip {
     static final int PARAMS = GestureEngine.LANES * STRIDE;
     final TreeMap<Integer, TreeMap<Integer, Integer>> lanes = new TreeMap<>();
     static final int MAX_SLEW_MS = 500;
-    int length = 4000, slewMs = 35;
+    static final int DEFAULT_LENGTH = 4000, DEFAULT_SLEW = 35;
+    int length = DEFAULT_LENGTH, slewMs = DEFAULT_SLEW;
     boolean enabled = true;
     private int points;
 

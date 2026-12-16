@@ -191,12 +191,20 @@ final class RoutSceneLibrary {
         }
     }
 
+    Entry findScene(String fileName) throws IOException {
+        for (Entry entry : list()) {
+            if (entry.file.getName().equals(fileName)) return entry;
+        }
+        throw new IOException("Missing scene");
+    }
+
     List<GestureScenes.Scene> prepareChain(RoutSceneChain chain) throws IOException {
         Map<String, Entry> available = new HashMap<>();
         for (Entry entry : list()) available.put(entry.file.getName(), entry);
         Map<String, GestureScenes.Scene> loaded = new HashMap<>();
         List<GestureScenes.Scene> result = new ArrayList<>(chain.steps.size());
         for (RoutSceneChain.Step step : chain.steps) {
+            if (step.isRest()) { result.add(null); continue; }
             Entry entry = available.get(step.scene);
             if (entry == null) throw new IOException("Missing scene " + step.label);
             GestureScenes.Scene scene = loaded.get(step.scene);
@@ -279,9 +287,9 @@ final class RoutSceneLibrary {
             try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(input))) {
                 DataInputStream in = new DataInputStream(zip);
                 requireEntry(zip, "project.bin");
-                if (in.readInt() != PROJECT_MAGIC) throw new IOException("Unsupported NOUT project format");
+                if (in.readInt() != PROJECT_MAGIC) throw new IOException("Unsupported SLAB project format");
                 int version = in.readInt();
-                if (version < 1 || version > PROJECT_VERSION) throw new IOException("Unsupported NOUT project format");
+                if (version < 1 || version > PROJECT_VERSION) throw new IOException("Unsupported SLAB project format");
                 int count = in.readInt(), chainCount = version >= 2 ? in.readInt() : 0;
                 if (count < 0 || count > 4096 || chainCount < 0 || chainCount > 4096) {
                     throw new IOException("Invalid project entry count");
@@ -486,7 +494,7 @@ final class RoutSceneLibrary {
     private static void requireEntry(ZipInputStream zip, String name) throws IOException {
         ZipEntry entry = zip.getNextEntry();
         if (entry == null || entry.isDirectory() || !name.equals(entry.getName())) {
-            throw new IOException("Incomplete or invalid NOUT project");
+            throw new IOException("Incomplete or invalid SLAB project");
         }
     }
 

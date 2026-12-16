@@ -39,8 +39,74 @@ public final class NoutMaterialSmoke {
         testLegacyEngines();
         testMorph(corpus, cell);
         testCellFade(corpus, cell);
+        testEnvelopes(corpus, cell);
+        testZeroSustain(corpus, cell);
+        testBrowserSounds();
+        testPlateField(corpus, cell);
         scene(id);
-        System.out.println("PASS: WAV cue/folder analysis, material neighbors, 128 populated cells, 120 s inspection, distributed rests, time and spectral engines, release tails, clip slew, cell fade, scene round trip");
+        System.out.println("PASS: WAV cue/folder analysis, material neighbors, 128 populated cells, 120 s inspection, distributed rests, time and spectral engines, release tails, clip slew, cell fade, amp and filter ADSR, browser sounds, retired engine migration, audio-driven plate motion, frozen and legacy scenes");
+    }
+
+    private static void testPlateField(NoutCorpus corpus, int cell) throws Exception {
+        RoutSynth bank = new RoutSynth();
+        bank.corpus = corpus;
+        RoutSynthGeometry g = bank.geometry;
+        SlabDrift drift = bank.drift;
+        g.update(bank);
+        float homeX = g.siteX[cell], homeY = g.siteY[cell];
+        int neighbor = g.neighbor[cell];
+        drift.noteAt(0, homeX, homeY, bank);
+        SlabVoiceLevels levels = new SlabVoiceLevels();
+        AtomicReferenceArray<NoutCorpusVoices.Target> targets = new AtomicReferenceArray<>(NoutCorpusVoices.SLOTS);
+        NoutCorpusVoices renderer = new NoutCorpusVoices(48000, targets,
+                new AtomicReferenceArray<>(GestureEngine.MIDI_BANKS), levels);
+        float[] block = new float[2 * RoutPercussionMix.BLOCK];
+        renderer.prepare();
+        renderer.mix(block, 0, block.length / 2, null, null);
+        check(drift.begin(1000), "first drift frame");
+        levels.drive(0, 0, drift, bank);
+        drift.drive(0, cell, 0f, g);
+        drift.advance(1000);
+        check(!drift.moving, "silent plate stays home");
+        targets.set(0, new NoutCorpusVoices.Target(corpus, cell, 100, 0, .4f,
+                NoutSamplePatch.SAMPLE, RoutPercussion.Route.PREVIEW));
+        for (int i = 1; i <= 50; i++) {
+            renderer.prepare();
+            renderer.mix(block, 0, block.length / 2, null, null);
+            long now = 1000 + i * 40;
+            drift.begin(now);
+            levels.drive(0, 0, drift, bank);
+            drift.advance(now);
+        }
+        g.update(bank);
+        check(g.siteX[cell] != homeX && g.cellAt(g.siteX[cell], g.siteY[cell]) == cell,
+                "drawn site and strike map move together");
+        if (neighbor >= 0 && neighbor < RoutSynth.FIRST_REST)
+            check(drift.x[neighbor] != 0 || drift.y[neighbor] != 0, "neighbor yields");
+        check(drift.noteAt(0, homeX, homeY, bank) == bank.note(cell), "stationary touch holds its fragment");
+        drift.frozen = true;
+        RoutSynth copy = bank.copy();
+        check(copy.drift.same(drift) && !drift.begin(4000), "frozen layout copies and holds");
+        drift.frozen = false;
+        for (long now = 4040; now <= 16000; now += 40) { drift.begin(now); drift.advance(now); }
+        g.update(bank);
+        check(!drift.moving && g.siteX[cell] == homeX && g.siteY[cell] == homeY, "plates settle to authored sites");
+        copy.drift.home();
+        check(copy.drift.x[cell] == 0, "Home works while frozen");
+
+        for (NoutSamplePatch.Engine retired : new NoutSamplePatch.Engine[]{NoutSamplePatch.Engine.CUTUPS, NoutSamplePatch.Engine.TEXTURE}) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(bytes);
+            out.writeByte(retired.ordinal());
+            NoutSamplePatch source = NoutSamplePatch.SAMPLE.with(NoutSamplePatch.PITCH, 7);
+            for (int value : source.values) out.writeShort(value);
+            NoutSamplePatch patch = NoutSamplePatch.read(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())),
+                    NoutSamplePatch.PARAMETERS);
+            check(patch.engine == retired.supported() && patch.values[NoutSamplePatch.PITCH] == 7, "legacy patch migration");
+            for (boolean spectral : new boolean[]{false, true})
+                for (NoutSamplePatch.Engine choice : NoutBrowserSounds.engines(spectral, retired))
+                    check(choice != retired, "retired engine hidden in every bank");
+        }
     }
 
     private static void testExpanded(File root) throws Exception {
@@ -210,7 +276,7 @@ public final class NoutMaterialSmoke {
         NoutSpectral renderer = new NoutSpectral();
         NoutCorpusVoices.Target target = new NoutCorpusVoices.Target(corpus, cell, 100, 0, 0, patch,
                 RoutPercussion.Route.PREVIEW);
-        for (int block = 0; block < 64; block++) renderer.render(target, RoutPercussionMix.BLOCK, 48000);
+        for (int block = 0; block < 64; block++) renderer.render(target, RoutPercussionMix.BLOCK, 48000, target.articulation);
         return renderer.output;
     }
 
@@ -265,6 +331,131 @@ public final class NoutMaterialSmoke {
         return crossing;
     }
 
+    private static void testEnvelopes(NoutCorpus corpus, int cell) throws Exception {
+        NoutSamplePatch sample = NoutSamplePatch.SAMPLE.with(NoutSamplePatch.PLAY, 2);
+        NoutSamplePatch prism = NoutSamplePatch.PRISM.with(NoutSamplePatch.PRISM_MODE, 1);
+        for (NoutSamplePatch patch : new NoutSamplePatch[]{sample, prism}) {
+            double[] dry = envelopeEnergy(corpus, cell, patch);
+            double[] amp = envelopeEnergy(corpus, cell, patch.with(NoutSamplePatch.AMP_ATTACK, 180)
+                    .with(NoutSamplePatch.AMP_RELEASE, 220));
+            double[] low = envelopeEnergy(corpus, cell, patch.with(NoutSamplePatch.FILTER_CUTOFF, 65));
+            double[] filterSweep = envelopeEnergy(corpus, cell, patch.with(NoutSamplePatch.FILTER_CUTOFF, 65)
+                    .with(NoutSamplePatch.FILTER_PEAK, 8000).with(NoutSamplePatch.FILTER_SUSTAIN, 100));
+            String engine = patch.engine.label;
+            check(dry[0] > 0 && amp[0] < dry[0] * .21, engine + " amp attack reduces early energy (" + amp[0] + " / " + dry[0] + ")");
+            check(amp[1] > dry[1] * .9, engine + " reaches sustain");
+            check(dry[2] == 0 && amp[2] > dry[1] * .01, engine + " release keeps the source sounding");
+            check(amp[3] == 0, engine + " falls silent after release");
+            check(low[1] < dry[1] * .15, engine + " low-pass reduces the source energy");
+            check(filterSweep[1] > dry[1] * .8, engine + " filter envelope opens to its peak");
+        }
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream oldPatch = new DataOutputStream(bytes);
+        oldPatch.writeByte(sample.engine.ordinal());
+        for (int i = 0; i < NoutSamplePatch.CELL_FADE_PARAMETERS; i++) oldPatch.writeShort(sample.values[i]);
+        NoutSamplePatch migrated = NoutSamplePatch.read(
+                new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())), NoutSamplePatch.CELL_FADE_PARAMETERS);
+        check(java.util.Arrays.equals(migrated.values, sample.values), "older patches keep neutral envelopes");
+    }
+
+    private static void testZeroSustain(NoutCorpus corpus, int cell) {
+        for (int ms = 0; ms <= 50; ms++) {
+            int position = NoutEnvelope.timePosition(ms, 5000);
+            check(ms == NoutEnvelope.timeAtPosition(position, 5000), "short time remains selectable");
+        }
+        check(NoutEnvelope.timePosition(10, 5000) >= 120, "10 ms has room on the touch slider");
+        check(NoutEnvelope.timeAtPosition(1000, 5000) == 5000, "full duration remains selectable");
+        NoutSamplePatch sample = NoutSamplePatch.SAMPLE.with(NoutSamplePatch.PLAY, 2);
+        NoutSamplePatch prism = NoutSamplePatch.PRISM.with(NoutSamplePatch.PRISM_MODE, 1);
+        for (NoutSamplePatch base : new NoutSamplePatch[]{sample, prism}) {
+            NoutSamplePatch patch = base.with(NoutSamplePatch.AMP_ATTACK, 4)
+                    .with(NoutSamplePatch.AMP_DECAY, 550).with(NoutSamplePatch.AMP_SUSTAIN, 0);
+            check(NoutEnvelope.auditionGateMs(patch.with(NoutSamplePatch.AMP_DECAY, 3000)) >= 3004,
+                    "audition leaves time for the full decay");
+            GestureEngine bank = new GestureEngine(0, new RoutPercussion.Clock());
+            bank.setSynth(true, 0);
+            GestureEngine.Lane lane = bank.lanes[0];
+            bank.putGeneratedPath(lane, java.util.Arrays.asList(
+                    new GestureEngine.Sample(0, .5f, .5f, .5f, 0, 0),
+                    new GestureEngine.Sample(900, .5f, .5f, .5f, 0, 0)), 900, 0, false);
+            bank.setTransport(lane, 1, GestureEngine.Direction.FORWARD, true, 0);
+            AtomicReferenceArray<NoutCorpusVoices.Target> targets = new AtomicReferenceArray<>(NoutCorpusVoices.SLOTS);
+            NoutCorpusVoices renderer = new NoutCorpusVoices(48000, targets,
+                    new AtomicReferenceArray<>(GestureEngine.MIDI_BANKS));
+            float[] output = new float[2 * RoutPercussionMix.BLOCK];
+            double[] energy = new double[4];
+            for (int block = 0; block < 275; block++) {
+                bank.updatePlayback(lane, block * 4);
+                targets.set(0, new NoutCorpusVoices.Target(corpus, cell, 100,
+                        lane.articulation(), lane.pathArticulation, 0, patch, RoutPercussion.Route.PREVIEW));
+                java.util.Arrays.fill(output, 0);
+                renderer.prepare();
+                renderer.mix(output, 0, RoutPercussionMix.BLOCK, null, null);
+                if (block >= 25 && block < 35) addEnergy(energy, 0, output);
+                if (block >= 100 && block < 110) addEnergy(energy, 1, output);
+                if (block >= 180 && block < 190) addEnergy(energy, 2, output);
+                if (block >= 250 && block < 260) addEnergy(energy, 3, output);
+            }
+            check(energy[0] > .005, base.engine + " is audible during decay with sustain at zero");
+            check(energy[1] < energy[0] * .4, "sound fades through decay");
+            check(energy[2] < 1e-10, "held gate falls silent at zero sustain");
+            check(energy[3] > energy[0] * .7, "next path pass sounds again in the same cell");
+        }
+    }
+
+    private static void testBrowserSounds() {
+        NoutSamplePatch current = NoutSamplePatch.SAMPLE.with(NoutSamplePatch.AMP_ATTACK, 9)
+                .with(NoutSamplePatch.PITCH, 3).with(NoutSamplePatch.CELL_FADE, 155);
+        for (boolean spectral : new boolean[]{false, true}) {
+            for (NoutSamplePatch.Engine engine : NoutBrowserSounds.engines(spectral, current.engine)) {
+                java.util.List<NoutBrowserSounds.Sound> sounds = NoutBrowserSounds.sounds(current, engine);
+                int defaultIndex = engine == current.engine ? 1 : 0;
+                if (defaultIndex == 1) check(sounds.get(0).patch == current, "Keep Settings keeps the stored patch");
+                check(sounds.get(defaultIndex).name.equals("Default"), "each engine offers a default");
+                java.util.Set<String> names = new java.util.HashSet<>();
+                for (NoutBrowserSounds.Sound sound : sounds) {
+                    check(sound.patch.engine == engine, "each row uses the chosen engine");
+                    check(names.add(sound.name), "rows have distinct names");
+                    check(sound.patch.values[NoutSamplePatch.AMP_ATTACK] == 9
+                            && sound.patch.values[NoutSamplePatch.PITCH] == 3
+                            && sound.patch.values[NoutSamplePatch.CELL_FADE] == 155,
+                            "browser sounds preserve pitch, cell fade, and envelopes");
+                }
+            }
+        }
+        java.util.List<NoutBrowserSounds.Sound> sample = NoutBrowserSounds.sounds(current, current.engine);
+        NoutBrowserSounds.Sound loop = sample.stream().filter(sound -> sound.name.equals("LOOP")).findFirst().get();
+        check(loop.patch.values[NoutSamplePatch.PLAY] == 2 && current.values[NoutSamplePatch.PLAY] == 0,
+                "the audition row carries Loop settings without changing the stored path");
+        NoutSamplePatch.Engine[] legacy = NoutBrowserSounds.engines(false, NoutSamplePatch.Engine.PRISM);
+        check(legacy[legacy.length - 1] == NoutSamplePatch.Engine.PRISM, "a migrated spectral path can keep its sound");
+    }
+
+    private static double[] envelopeEnergy(NoutCorpus corpus, int cell, NoutSamplePatch patch) {
+        AtomicReferenceArray<NoutCorpusVoices.Target> targets = new AtomicReferenceArray<>(NoutCorpusVoices.SLOTS);
+        NoutCorpusVoices renderer = new NoutCorpusVoices(48000, targets,
+                new AtomicReferenceArray<>(GestureEngine.MIDI_BANKS));
+        targets.set(0, new NoutCorpusVoices.Target(corpus, cell, 100, 0, 0, patch, RoutPercussion.Route.PREVIEW));
+        float[] output = new float[2 * RoutPercussionMix.BLOCK];
+        double[] energy = new double[4];
+        for (int block = 0; block < 150; block++) {
+            if (block == 60) targets.set(0, null);
+            java.util.Arrays.fill(output, 0);
+            renderer.prepare();
+            renderer.mix(output, 0, output.length / 2, null, null);
+            if (block < 20) addEnergy(energy, 0, output);
+            if (block >= 50 && block < 60) addEnergy(energy, 1, output);
+            if (block >= 78 && block < 88) addEnergy(energy, 2, output);
+            if (block >= 138) addEnergy(energy, 3, output);
+        }
+        return energy;
+    }
+
+    private static void addEnergy(double[] energy, int window, float[] output) {
+        for (float value : output) energy[window] += value * value;
+    }
+
     private static void scene(String id) throws Exception {
         GestureEngine bank = new GestureEngine(0, new RoutPercussion.Clock());
         bank.setSynth(true, 0);
@@ -279,13 +470,18 @@ public final class NoutMaterialSmoke {
         material.resizeCell(104, -31);
         material.resizeCell(RoutSynth.FIRST_REST, 42);
         material.setSamplePatch(5, NoutSamplePatch.PRISM.engine(NoutSamplePatch.Engine.MORPH)
-                .with(NoutSamplePatch.PARTNER, 83).with(NoutSamplePatch.AMPLITUDE, 44).with(NoutSamplePatch.CELL_FADE, 180));
+                .with(NoutSamplePatch.PARTNER, 83).with(NoutSamplePatch.AMPLITUDE, 44).with(NoutSamplePatch.CELL_FADE, 180)
+                .with(NoutSamplePatch.AMP_ATTACK, 123).with(NoutSamplePatch.FILTER_CUTOFF, 578));
+        material.drift.frozen = true;
+        material.drift.x[2] = .18f;
+        material.drift.settle = 73;
         material.samplePatches[0][5] = NoutSamplePatch.GRAIN.engine(NoutSamplePatch.Engine.TEXTURE).with(NoutSamplePatch.SEED, 9012);
         material.clip.slewMs = 143;
         material.clip.record(4, 500, 9, 14, true);
         material.clip.record(4, 1000, 14, 33, false);
         material.clip.record(5 * NoutParameterClip.STRIDE + NoutSamplePatch.AMPLITUDE, 3000, 33, 63, true);
         material.clip.record(5 * NoutParameterClip.STRIDE + NoutSamplePatch.CELL_FADE, 3500, 0, 140, true);
+        material.clip.record(5 * NoutParameterClip.STRIDE + NoutSamplePatch.AMP_ATTACK, 3900, 123, 170, true);
         check(material.clip.value(4, 750, 0) == 24, "clip interpolates");
         GestureScenes.Scene scene = new GestureScenes.Scene(bank.snapshot(), 40, bank.snapshotGroupMotions(),
                 bank.snapshotGroupBlends(), null, material);
@@ -293,6 +489,27 @@ public final class NoutMaterialSmoke {
         GestureScenes.write(new DataOutputStream(bytes), scene);
         GestureScenes.Scene loaded = GestureScenes.read(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
         check(scene.sameEdit(loaded), "material and clip serialized with scene");
+        // Version 38 ended immediately after the final authored site.
+        material.drift.frozen = false;
+        GestureScenes.Scene plain = new GestureScenes.Scene(bank.snapshot(), 40, bank.snapshotGroupMotions(),
+                bank.snapshotGroupBlends(), null, material);
+        ByteArrayOutputStream old = new ByteArrayOutputStream();
+        GestureScenes.write(new DataOutputStream(old), plain);
+        byte[] v38 = java.util.Arrays.copyOf(old.toByteArray(), old.size() - 5);
+        v38[7] = 38;
+        GestureScenes.Scene migrated = GestureScenes.read(new DataInputStream(new ByteArrayInputStream(v38)));
+        check(migrated.synth.drift.amount == 0 && migrated.synth.materialId.equals(material.materialId),
+                "existing scene retains material and static field");
+        check(loaded.phrase.setting() == 0, "legacy scene uses automatic phrase length");
+        for (RoutSceneChain.Phrase duration : new RoutSceneChain.Phrase[]{
+                RoutSceneChain.Phrase.fixed(5), RoutSceneChain.Phrase.reference(0, 2)}) {
+            bytes.reset();
+            GestureScenes.Scene authored = scene.withPhrase(duration);
+            GestureScenes.write(new DataOutputStream(bytes), authored);
+            GestureScenes.Scene roundTrip = GestureScenes.read(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+            check(roundTrip.phrase.setting() == duration.setting() && authored.sameEdit(roundTrip),
+                    "chain phrase and Corpus automation survive together");
+        }
     }
 
     private static void wave(File file, int hz) throws Exception {

@@ -103,6 +103,13 @@ final class GestureAutomation {
         return recording != null || overdub != null;
     }
 
+    void rewindPlaying(long time) {
+        if (!playing || take == null || recording()) return;
+        startMotion = motionPhase = 0;
+        started = time;
+        sample(time);
+    }
+
     void begin(long time, float initialFirst, float initialSecond) {
         if (recording()) return;
         recordStart = time;

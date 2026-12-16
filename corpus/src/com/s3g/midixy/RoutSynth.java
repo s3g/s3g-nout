@@ -46,6 +46,7 @@ final class RoutSynth {
 
     enum Mix { LEVEL, PAN, DELAY, REVERB }
     static final Mix[] MIX = Mix.values();
+    final SlabDrift drift = new SlabDrift();
     final RoutSynthGeometry geometry = new RoutSynthGeometry();
     final float[] cellX = new float[FIELD_CELLS], cellY = new float[FIELD_CELLS];
     final int[] cellSize = new int[FIELD_CELLS];
@@ -77,6 +78,19 @@ final class RoutSynth {
     NoutCorpus corpus;
     NoutParameterClip clip = new NoutParameterClip();
     long clipStart;
+    private long clipPause = -1;
+
+    void pauseClip(long time) { clipPause = time; }
+
+    void resumeClip(long time) {
+        if (clipPause >= 0) clipStart += time - clipPause;
+        clipPause = -1;
+    }
+
+    void restartClip(long time) {
+        clipPause = -1;
+        clipStart = time;
+    }
     final NoutSamplePatch[][] samplePatches = new NoutSamplePatch[2][GestureEngine.LANES];
     private final NoutSamplePatch[] automated = new NoutSamplePatch[GestureEngine.LANES];
     private final NoutParameterClip[] activeClips = new NoutParameterClip[GestureEngine.LANES];
@@ -112,6 +126,7 @@ final class RoutSynth {
             activeClips[path] = null;
             return patch;
         }
+        if (clipPause >= 0) now = clipPause;
         int tick = clip.tick(now - clipStart);
         NoutSamplePatch previous = automated[path];
         boolean fresh = activeClips[path] != clip || automationStart[path] != clipStart
@@ -142,7 +157,7 @@ final class RoutSynth {
     }
 
     private boolean sameMaterial(RoutSynth other) {
-        if (spectralMode != other.spectralMode || migratedSpectralPaths != other.migratedSpectralPaths
+        if (!drift.same(other.drift) || spectralMode != other.spectralMode || migratedSpectralPaths != other.migratedSpectralPaths
                 || !analysis.same(other.analysis) || materialSort != other.materialSort || !materialId.equals(other.materialId)
                 || !materialName.equals(other.materialName) || !clip.same(other.clip)) return false;
         for (int mode = 0; mode < samplePatches.length; mode++) {
@@ -188,6 +203,7 @@ final class RoutSynth {
 
     void applySettings(RoutSynth source) {
         if (keyboard != source.keyboard) nextKeyPath = -1;
+        drift.copyFrom(source.drift);
         enabled = source.enabled;
         spectralMode = source.spectralMode;
         migratedSpectralPaths = source.migratedSpectralPaths;
@@ -312,7 +328,7 @@ final class RoutSynth {
     int maxOctave() { return 8 - octaves; }
 
     int noteAt(float x, float y) {
-        geometry.update(this);
+        geometry.updateSites(this);
         int cell = geometry.cellAt(x, y);
         return note(cell);
     }

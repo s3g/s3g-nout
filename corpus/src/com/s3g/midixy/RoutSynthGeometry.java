@@ -17,13 +17,36 @@ final class RoutSynthGeometry {
     private int scale = -1, octaves, sourceRevision;
     private NoutCorpus corpus;
     private float aspect, aspectSquared;
+    final float[] spacing = new float[RoutSynth.FIELD_CELLS];
+    final int[] neighbor = new int[RoutSynth.FIELD_CELLS];
+    private final float[] homeX = new float[RoutSynth.FIELD_CELLS], homeY = new float[RoutSynth.FIELD_CELLS];
+    private int driftRevision = -1, polygonRevision = -1;
     int size, revision;
 
     boolean contains(int cell) { return cell >= 0 && cell < count.length && count[cell] > 0; }
 
     void update(RoutSynth synth) {
-        if (scale == synth.scale && octaves == synth.octaves
-                && sourceRevision == synth.geometryRevision && aspect == synth.aspect && corpus == synth.corpus) return;
+        updateSites(synth);
+        if (polygonRevision == revision) return;
+        for (int i = 0; i < size; i++) buildCell(cells[i]);
+        polygonRevision = revision;
+    }
+
+    void updateSites(RoutSynth synth) {
+        boolean authored = scale != synth.scale || octaves != synth.octaves
+                || sourceRevision != synth.geometryRevision || aspect != synth.aspect || corpus != synth.corpus;
+        if (!authored && driftRevision == synth.drift.revision) return;
+        if (authored) buildHome(synth);
+        for (int i = 0; i < size; i++) {
+            int c = cells[i];
+            siteX[c] = Math.max(0f, Math.min(1f, homeX[c] + synth.drift.x[c] * spacing[c] / aspect));
+            siteY[c] = Math.max(0f, Math.min(1f, homeY[c] + synth.drift.y[c] * spacing[c]));
+        }
+        driftRevision = synth.drift.revision;
+        revision++;
+    }
+
+    private void buildHome(RoutSynth synth) {
         scale = synth.scale;
         octaves = synth.octaves;
         sourceRevision = synth.geometryRevision;
@@ -31,7 +54,8 @@ final class RoutSynthGeometry {
         aspect = synth.aspect;
         aspectSquared = aspect * aspect;
         size = 0;
-        revision++;
+        Arrays.fill(spacing, 0);
+        Arrays.fill(neighbor, -1);
         Arrays.fill(count, 0);
 
         int rows = synth.rows();
@@ -66,12 +90,16 @@ final class RoutSynthGeometry {
             for (int j = 0; j < size; j++) {
                 int other = cells[j];
                 if (other == cell) continue;
-                nearest = Math.min(nearest, distance(cell, siteX[other], siteY[other]));
+                float d = distance(cell, siteX[other], siteY[other]);
+                if (d < nearest) { nearest = d; neighbor[cell] = other; }
             }
             // Bound weights by neighbor spacing so even a shrunken cell keeps its site.
+            if (neighbor[cell] < 0) nearest = .25f;
+            spacing[cell] = (float)Math.sqrt(nearest);
             power[cell] = .004f * synth.cellSize[cell] * nearest;
+            homeX[cell] = siteX[cell];
+            homeY[cell] = siteY[cell];
         }
-        for (int i = 0; i < size; i++) buildCell(cells[i]);
     }
 
     private void addSite(int cell, float sx, float sy) {
@@ -118,8 +146,8 @@ final class RoutSynthGeometry {
         if (!contains(cell)) return;
         float nx = clampSite(px), ny = clampSite(py);
         if (!clearSite(cell, nx, ny, synth.rows())) return;
-        synth.cellX[cell] = nx;
-        synth.cellY[cell] = ny;
+        synth.cellX[cell] = clampSite(nx - synth.drift.x[cell] * spacing[cell] / aspect);
+        synth.cellY[cell] = clampSite(ny - synth.drift.y[cell] * spacing[cell]);
         synth.geometryRevision++;
     }
 

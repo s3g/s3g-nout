@@ -2,6 +2,7 @@ package com.s3g.midixy;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -67,6 +68,37 @@ final class PanelStyle {
         button.setSelected(selected);
     }
 
+    static void transportButton(Button button, int color) {
+        button.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+        button.setTextSize(31);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        button.setGravity(Gravity.CENTER);
+        button.setIncludeFontPadding(false);
+        button.setPadding(0, 0, 0, 0);
+        button.setBackgroundTintList(null);
+
+        int focused = android.R.attr.state_focused, pressed = android.R.attr.state_pressed;
+        int selected = android.R.attr.state_selected, enabled = android.R.attr.state_enabled;
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{pressed}, new ColorDrawable(color));
+        states.addState(new int[]{focused}, outline(transportFill(color, .78f), color, pixel(button, 1)));
+        states.addState(new int[]{selected}, new ColorDrawable(transportFill(color, .88f)));
+        states.addState(new int[]{-enabled}, new ColorDrawable(transportFill(color, .16f)));
+        states.addState(new int[0], new ColorDrawable(transportFill(color, .42f)));
+        button.setBackground(states);
+
+        button.setTextColor(new ColorStateList(new int[][]{{pressed}, {focused}, {selected}, {-enabled}, {}},
+                new int[]{BACK, BACK, BACK, color, TEXT}));
+    }
+
+    private static int transportFill(int color, float strength) {
+        float base = 1 - strength;
+        return Color.rgb(
+                Math.round(Color.red(PANEL) * base + Color.red(color) * strength),
+                Math.round(Color.green(PANEL) * base + Color.green(color) * strength),
+                Math.round(Color.blue(PANEL) * base + Color.blue(color) * strength));
+    }
+
     static void menuText(TextView view, boolean plex, boolean emphasized) {
         Context context = view.getContext();
         view.setTypeface(plex ? (emphasized ? medium(context) : regular(context))
@@ -74,6 +106,23 @@ final class PanelStyle {
         view.setTextSize(14);
         view.setTextColor(TEXT);
         view.setIncludeFontPadding(false);
+    }
+
+    static android.widget.LinearLayout editorHeader(Context context) {
+        return new android.widget.LinearLayout(context) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int slot = MeasureSpec.getSize(widthSpec) / 6;
+                for (int i = 0; i < getChildCount(); ++i) {
+                    if (getChildAt(i) instanceof Button) {
+                        LayoutParams params = (LayoutParams) getChildAt(i).getLayoutParams();
+                        params.weight = 0;
+                        params.width = Math.max(dp(context, 64), slot);
+                        params.height = dp(context, 46);
+                    }
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
     }
 
     static void menuButton(Button button, boolean plex, boolean primary) {

@@ -10,6 +10,8 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.SeekBar;
 
 import java.util.ArrayList;
@@ -57,6 +59,11 @@ final class RoutController {
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (down) navigate(code, event.getEventTime(), false);
                 return true;
+            case KeyEvent.KEYCODE_BUTTON_A:
+                if (owner.chainNavigationPanel() == null) {
+                    return owner.controllerButton(code, down && event.getRepeatCount() == 0);
+                }
+                // A also activates the highlighted control on a chain page.
             case KeyEvent.KEYCODE_BUTTON_SELECT:
             case KeyEvent.KEYCODE_DPAD_CENTER:
                 if (down && event.getRepeatCount() == 0) {
@@ -115,7 +122,7 @@ final class RoutController {
         if (hy != 0 && hy != hatY) navigate(hy < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, time, true);
         hatX = hx;
         hatY = hy;
-        if (!owner.soundPanelOpen()) owner.controllerSticks(x, rightX, rightY);
+        if (!owner.soundPanelOpen() && owner.chainNavigationPanel() == null) owner.controllerSticks(x, rightX, rightY);
         return true;
     }
 
@@ -133,19 +140,36 @@ final class RoutController {
         if (focused == null) return;
         focused = null;
         adjustSlider = false;
-        deck.invalidate();
+        invalidateFocus();
     }
 
     private void highlight(View view, boolean editing) {
         focused = view;
         adjustSlider = editing;
-        deck.invalidate();
+        if (owner.chainNavigationPanel() != null) {
+            Rect bounds = new Rect();
+            view.getDrawingRect(bounds);
+            view.requestRectangleOnScreen(bounds, true);
+        }
+        invalidateFocus();
     }
 
-    void drawFocus(Canvas canvas) {
-        if (!selectable(focused)) return;
-        focused.getDrawingRect(focusBounds);
-        deck.offsetDescendantRectToMyCoords(focused, focusBounds);
+    private void invalidateFocus() {
+        deck.invalidate();
+        owner.invalidateUpperFocus();
+    }
+
+    private ViewGroup navigationRoot() {
+        ViewGroup panel = owner.chainNavigationPanel();
+        return panel == null ? deck : panel;
+    }
+
+    void drawFocus(Canvas canvas, ViewGroup drawingRoot) {
+        ViewGroup root = navigationRoot();
+        if (drawingRoot == deck && root != deck || drawingRoot != deck && root == deck
+                || !selectable(focused, root) || !descendant(focused, root)) return;
+        if (!focused.getLocalVisibleRect(focusBounds)) return;
+        drawingRoot.offsetDescendantRectToMyCoords(focused, focusBounds);
         int opacity = (adjustSlider ? 96 : 66) << 24;
         focusPaint.setColor(opacity | (PanelStyle.ACCENT & 0x00ffffff));
         focusPaint.setStyle(Paint.Style.FILL);
@@ -160,14 +184,32 @@ final class RoutController {
     }
 
     private void activate() {
-        if (!selectable(focused)) {
-            View first = owner.controllerDefaultFocus();
-            if (selectable(first)) highlight(first, false);
+        ViewGroup root = navigationRoot();
+        if (!selectable(focused, root) || !descendant(focused, root)) {
+            View first = firstControl(root);
+            if (first != null) highlight(first, false);
             return;
         }
         View control = focused;
-        if (control instanceof SeekBar) highlight(control, !adjustSlider);
-        else control.performClick();
+        if (control instanceof SeekBar) {
+            highlight(control, !adjustSlider);
+        } else if (control instanceof EditText) {
+            control.requestFocusFromTouch();
+            control.getContext().getSystemService(InputMethodManager.class)
+                    .showSoftInput(control, InputMethodManager.SHOW_IMPLICIT);
+        } else {
+            control.performClick();
+        }
+    }
+
+    private View firstControl(ViewGroup root) {
+        if (root == deck) {
+            View first = owner.controllerDefaultFocus();
+            return selectable(first, root) ? first : null;
+        }
+        List<View> controls = new ArrayList<>();
+        collect(root, root, controls);
+        return controls.isEmpty() ? null : controls.get(0);
     }
 
     private void navigate(int code, long time, boolean fromHat) {
@@ -185,9 +227,10 @@ final class RoutController {
             owner.moveMixerFocus(dx, dy);
             return;
         }
-        if (!selectable(focused)) {
-            View first = owner.controllerDefaultFocus();
-            if (selectable(first)) highlight(first, false);
+        ViewGroup root = navigationRoot();
+        if (!descendant(focused, root) || !focused.isShown()) {
+            View first = firstControl(root);
+            if (first != null) highlight(first, false);
             return;
         }
         if (adjustSlider && dx != 0) {
@@ -196,13 +239,19 @@ final class RoutController {
             return;
         }
         List<View> controls = new ArrayList<>();
-        collect(deck, controls);
+        collect(root, root, controls);
         Rect start = new Rect(), item = new Rect();
-        focused.getGlobalVisibleRect(start);
+        if (root == deck) focused.getGlobalVisibleRect(start);
+        else boundsInRoot(focused, root, start);
         View best = null;
         long nearest = Long.MAX_VALUE;
         for (View candidate : controls) {
-            if (candidate == focused || !candidate.getGlobalVisibleRect(item)) continue;
+            if (candidate == focused) continue;
+            if (root == deck) {
+                if (!candidate.getGlobalVisibleRect(item)) continue;
+            } else {
+                boundsInRoot(candidate, root, item);
+            }
             int x = item.centerX() - start.centerX(), y = item.centerY() - start.centerY();
             int along = x * dx + y * dy;
             if (along <= 0) continue;
@@ -218,18 +267,32 @@ final class RoutController {
         if (best != null) highlight(best, false);
     }
 
-    private static void collect(View view, List<View> controls) {
+    private static void boundsInRoot(View view, ViewGroup root, Rect bounds) {
+        view.getDrawingRect(bounds);
+        root.offsetDescendantRectToMyCoords(view, bounds);
+    }
+
+    private static boolean descendant(View view, ViewGroup root) {
+        for (View current = view; current != null; ) {
+            if (current == root) return true;
+            current = current.getParent() instanceof View ? (View) current.getParent() : null;
+        }
+        return false;
+    }
+
+    private void collect(View view, ViewGroup root, List<View> controls) {
         if (!view.isShown()) return;
-        if (selectable(view)) controls.add(view);
+        if (selectable(view, root)) controls.add(view);
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) collect(group.getChildAt(i), controls);
+            for (int i = 0; i < group.getChildCount(); i++) collect(group.getChildAt(i), root, controls);
         }
     }
 
-    private static boolean selectable(View view) {
-        return view != null && view.isShown() && view.isEnabled() && view.getWidth() > 0
-                && view.getHeight() > 0 && (view.hasOnClickListeners() || view instanceof SeekBar);
+    private boolean selectable(View view, ViewGroup root) {
+        return view != null && view != root && view.isShown() && view.isEnabled() && view.getWidth() > 0
+                && view.getHeight() > 0 && (view.hasOnClickListeners() || view instanceof SeekBar
+                        || root != deck && view instanceof EditText);
     }
 
     private static float axis(MotionEvent event, int axis) {

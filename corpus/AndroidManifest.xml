@@ -13,7 +13,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/nout_launcher"
         android:roundIcon="@mipmap/nout_launcher"
-        android:label="s3g NOUT"
+        android:label="s3g SLAB"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
         <provider

@@ -33,7 +33,7 @@ final class NoutSpectral {
 
     NoutSpectral() { init(state); }
 
-    boolean render(NoutCorpusVoices.Target target, int frames, int rate) {
+    boolean render(NoutCorpusVoices.Target target, int frames, int rate, int articulation) {
         boolean sounding = target != null && target.patch.engine.resynthesis();
         if (!sounding && tail == 0) {
             running = active = false;
@@ -66,7 +66,7 @@ final class NoutSpectral {
         boolean crossing = sounding && active && !reset && previous.cell != source.cell
                 && previous.patch.engine == patch.engine;
         settings[14] = crossing ? patch.value(CELL_FADE) : -1;
-        render(state, corpus.frames, settings, output, frames, rate, fragment, partner, source.articulation,
+        render(state, corpus.frames, settings, output, frames, rate, fragment, partner, articulation,
                 prism ? 1 : 2, patch.values[prism ? PRISM_MODE : MORPH_MODE], reset);
         previous = source;
         running = true;

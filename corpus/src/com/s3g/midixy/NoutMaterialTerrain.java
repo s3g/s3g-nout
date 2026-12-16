@@ -10,7 +10,7 @@ final class NoutMaterialTerrain {
     private int revision, sort;
 
     void update(RoutSynth synth) {
-        synth.geometry.update(synth);
+        synth.geometry.updateSites(synth);
         RoutSynthGeometry next = synth.geometry;
         if (geometry == next && revision == next.revision && corpus == synth.corpus && sort == synth.materialSort) return;
         geometry = next;

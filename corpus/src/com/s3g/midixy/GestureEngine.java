@@ -215,7 +215,8 @@ final class GestureEngine {
         List<RoutSynth.Key> keys;
         ArrayList<RoutSynth.Key> recordedKeys;
         RoutSynth.Key playingKey;
-        long keyCycle;
+        long keyCycle, pathCycle;
+        int pathArticulation;
 
         int articulation() { return keyNote == RoutSynth.REST && playingKey == null ? 0 : keyPress; }
         void articulateKey() { keyPress = keyPress % 1023 + 1; }
@@ -479,6 +480,7 @@ final class GestureEngine {
     private static void startContact(Lane lane, int id, boolean capture, long time,
                                      float x, float y, float z) {
         lane.pointer = id;
+        lane.pathArticulation++;
         lane.capturing = capture;
         lane.touchStart = time;
         lane.lastContact = time;
@@ -545,6 +547,7 @@ final class GestureEngine {
             lane.duration = duration;
             lane.pivotX = pivot(lane.path, true);
             lane.pivotY = pivot(lane.path, false);
+            lane.pathArticulation++;
             anchor(lane, time, noteMode() ? 0 : duration);
             lane.playing = true;
         } else if (lane.capturing) {
@@ -569,6 +572,7 @@ final class GestureEngine {
             lane.percussionContact.cancel();
             if (!lane.overriding) release(lane);
         } else {
+            lane.pathArticulation++;
             anchor(lane, time, lane.phase);
             lane.playing = true;
             if (!lane.overriding) advance(lane, time);
@@ -609,6 +613,42 @@ final class GestureEngine {
             if (lane.duration > 0) clear(lane);
         }
         for (GestureGroupMotion motion : groupMotions) motion.load(null, 0);
+    }
+
+    static final class PausedLoops {
+        private int paths, shape, xy, groups;
+    }
+
+    PausedLoops pauseForChain(long time) {
+        PausedLoops paused = new PausedLoops();
+        for (Lane lane : lanes) {
+            int bit = 1 << lane.index;
+            if (lane.playing) paused.paths |= bit;
+            if (lane.controls.playing) paused.shape |= bit;
+            if (lane.translation.playing) paused.xy |= bit;
+        }
+        for (int group = 0; group < groupMotions.length; group++) {
+            if (groupMotions[group].playing()) paused.groups |= 1 << group;
+        }
+        pause(time);
+        if (synth != null) synth.pauseClip(time);
+        return paused;
+    }
+
+    void resumeForChain(PausedLoops paused, long time) {
+        for (int group = 0; group < groupMotions.length; group++) {
+            GestureGroupMotion motion = groupMotions[group];
+            if ((paused.groups & 1 << group) != 0 && !motion.playing()) motion.toggle(time);
+        }
+        updateGroupPlayback(time);
+        for (Lane lane : lanes) {
+            int bit = 1 << lane.index;
+            if ((paused.shape & bit) != 0 && !lane.controls.playing) lane.controls.toggle(time);
+            if ((paused.xy & bit) != 0 && !lane.translation.playing) lane.translation.toggle(time);
+            updateLaneTransform(lane, time);
+            if ((paused.paths & bit) != 0 && !lane.playing) toggle(lane, time);
+        }
+        if (synth != null) synth.resumeClip(time);
     }
 
     void pause(long time) {
@@ -753,9 +793,24 @@ final class GestureEngine {
 
     void rewind(Lane lane, long time) {
         if (lane.duration == 0 || lane.pointer >= 0 || lane.scrubPointer >= 0) return;
+        lane.pathArticulation++;
         anchor(lane, time, 0);
         lane.outputTime = -1;
         if (lane.playing) advance(lane, time);
+    }
+
+    void restartPhrase(long time) {
+        for (GestureGroupMotion motion : groupMotions) motion.rewindPlaying(time);
+        for (Lane lane : lanes) {
+            lane.controls.rewindPlaying(time);
+            lane.translation.rewindPlaying(time);
+            updateControlTransform(lane);
+            if (lane.playing && lane.pointer < 0 && lane.scrubPointer < 0) {
+                if (synthMode()) release(lane);
+                rewind(lane, time);
+            }
+        }
+        if (synth != null) synth.restartClip(time);
     }
 
     void setTransport(Lane lane, float speed, Direction direction, boolean retrigger, long time) {
@@ -777,11 +832,27 @@ final class GestureEngine {
         lane.percussionContact.cancel();
         lane.phase = phase;
         lane.startPhase = phase;
+        lane.pathCycle = 0;
         lane.playStart = time;
     }
 
     private static int motionLength(Lane lane) {
-        return lane.duration * (lane.direction == Direction.PING_PONG ? 2 : 1);
+        return motionLength(lane.duration, lane.direction);
+    }
+
+    private static int motionLength(int duration, Direction direction) {
+        return duration * (direction == Direction.PING_PONG ? 2 : 1);
+    }
+
+    private static int cycleLength(int duration, Direction direction, boolean retrigger, float speed, boolean notes) {
+        int seam = !notes && (retrigger || direction != Direction.PING_PONG) ? Math.round(LOOP_GAP_MS * speed) : 0;
+        return motionLength(duration, direction) + seam;
+    }
+
+    static double takeCycleBeats(Take take, boolean notes, int grid, int bpm) {
+        int length = cycleLength(take.duration, take.direction, take.retrigger, take.speed, notes);
+        float speed = notes ? RoutPercussion.loopSpeed(take.speed, take.recordedBpm, take.duration, grid, bpm) : take.speed;
+        return (length / (double) speed) * bpm / 60000d;
     }
 
     private int cycleLength(Lane lane) {
@@ -818,10 +889,13 @@ final class GestureEngine {
     }
 
     int synthNote(Lane lane) {
-        if (!synthMode() || !lane.gate) return RoutSynth.REST;
+        if (!synthMode() || !lane.gate) {
+            synth.drift.release(lane.index);
+            return RoutSynth.REST;
+        }
         if (lane.keyNote != RoutSynth.REST) return lane.keyNote;
         if (lane.playingKey != null) return lane.playingKey.note;
-        return gridPlaysSynth(lane) ? lane.gridNote : synth.noteAt(lane.current.x, lane.current.y);
+        return gridPlaysSynth(lane) ? lane.gridNote : synth.drift.noteAt(lane.index, lane.current.x, lane.current.y, synth);
     }
 
     int synthVelocity(Lane lane) {
@@ -846,7 +920,7 @@ final class GestureEngine {
             resetSynthGrid(lane);
             return;
         }
-        int pitch = synth.noteAt(lane.current.x, lane.current.y);
+        int pitch = synth.drift.noteAt(lane.index, lane.current.x, lane.current.y, synth);
         if (pitch != lane.entryNote) {
             lane.entryNote = pitch;
             lane.entryVelocity = pitch < 0 ? 0 : synth.velocity(lane.current);
@@ -860,7 +934,7 @@ final class GestureEngine {
         float rate = playbackSpeed(lane);
         // Read the recorded path at the beat, even when the UI frame arrives after it.
         Sample point = synthPhaseSample(lane, synthPhaseAt(lane, Math.max(lane.playStart, boundary), rate), rate);
-        lane.gridNote = synth.noteAt(point.x, point.y);
+        lane.gridNote = point.x == lane.current.x && point.y == lane.current.y ? pitch : synth.noteAt(point.x, point.y);
         lane.gridVelocity = lane.gridNote == lane.entryNote ? lane.entryVelocity : synth.velocity(point);
     }
 
@@ -1211,7 +1285,14 @@ final class GestureEngine {
             return;
         }
         lane.playingKey = null;
-        updateCursor(lane, time);
+        if (synthMode()) {
+            long elapsed = elapsedPosition(lane, time);
+            int length = motionLength(lane);
+            long cycle = elapsed / length;
+            if (lane.retrigger && cycle != lane.pathCycle) lane.pathArticulation++;
+            lane.pathCycle = cycle;
+            lane.phase = (int) (elapsed % length);
+        } else updateCursor(lane, time);
         boolean inSeam = lane.phase >= motionLength(lane);
         if (inSeam && lane.retrigger) {
             release(lane);

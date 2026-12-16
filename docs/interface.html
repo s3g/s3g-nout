@@ -3,65 +3,47 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Interface tour · s3g NOUT manual</title>
-    <meta name="description" content="Illustrated controls and displays of s3g NOUT on the AYN Thor.">
+    <title>Screens and controls · s3g SLAB manual</title>
     <link rel="icon" type="image/svg+xml" href="assets/nout-icon.svg">
     <link rel="stylesheet" href="assets/manual.css?v=2">
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="site-header">
-      <a class="brand" href="index.html">s3g NOUT <span>MANUAL</span></a>
-      <nav class="top-nav" aria-label="Top navigation"><a href="index.html">Start</a><a href="interface.html" aria-current="page">Interface</a><a href="playing.html">Playing</a><a href="sound.html">Sound &amp; FX</a><a href="capture.html">Capture</a><a href="https://github.com/s3g/s3g-nout">GitHub</a></nav>
+      <a class="brand" href="index.html">s3g SLAB <span>MANUAL</span></a>
+      <nav class="top-nav" aria-label="Manual chapters"><a href="index.html">Start</a><a href="interface.html" aria-current="page">Interface</a><a href="playing.html">Playing</a><a href="sound.html">Sound</a><a href="capture.html">Capture</a><a href="https://github.com/s3g/s3g-slab">GitHub</a></nav>
     </header>
-
     <div class="page-shell">
       <main class="content" id="content">
-        <h1>Interface tour</h1>
-        <p class="lead">Play the rings and FX Zones on the upper screen. The lower screen holds transport, settings, and cues.</p>
-
+        <h1>Screens and controls</h1>
+        <p class="lead">The upper display holds the material field and editors. Use the lower console to choose a bank and a path, change pages, and manage capture.</p>
+        <p>Double-tap a sound parameter box to restore its default, including fields with a choice list. The same gesture centers mixer pan, clears a send or restores a level. Drag to adjust continuously.</p>
         <h2 id="hardware">AYN Thor panel layout</h2>
-        <figure>
-          <div class="manual-diagram">
-            <a class="media-lightbox-trigger" href="assets/diagrams/thor-panel.svg" data-lightbox>
-              <img src="assets/diagrams/thor-panel.svg" width="1200" height="1194" alt="Open AYN Thor with ten numbered callouts for both displays, the face controls, and an inset of the rear shoulder buttons">
-            </a>
-          </div>
-          <figcaption>Open the diagram to enlarge it. The rear inset keeps left and right in the same orientation as the handheld in play. <a href="https://manuals.plus/m/7e96f29e93e4e571eb4e2ee5f2220a98db9ab0a295678d69157e99ddfc948028.pdf">AYN hardware reference</a></figcaption>
-        </figure>
-
-        <h3 id="control-key">Numbered controls</h3>
-        <ol class="panel-callout-list">
-          <li><strong>Upper display.</strong> Touch the ring deck to scrub or blend sources, or touch FX Zones to move the selected head’s effects cursor.</li>
-          <li><strong>Lower display.</strong> Open Library, Projects, Capture, and Play. The tabs give you Deck, Mixer, Engine, FX, and Cues.</li>
-          <li><strong>Left stick / L3.</strong> Scrub horizontally and blend between rings vertically. Press the stick to reset the selected head to 0° at its current ring blend.</li>
-          <li><strong>D-pad.</strong> Navigate the lower panel. Tabs and choices select as you reach them.</li>
-          <li><strong>Select.</strong> Activate the highlighted control. On a slider, toggle adjustment mode so the D-pad can change its value.</li>
-          <li><strong>A/B/X/Y.</strong> Select heads 1–4 in that order.</li>
-          <li><strong>Right stick / R3.</strong> Move the selected head’s FX Zones cursor. Press the stick to center it.</li>
-          <li><strong>Start.</strong> Toggle playback. Delay and reverb tails continue after Pause.</li>
-          <li><strong>L1 / L2.</strong> Mark or trigger Cue 1. Set its head assignment on the Cues tab.</li>
-          <li><strong>R1 / R2.</strong> Mark or trigger Cue 2. Both cues work independently of the currently selected head.</li>
-        </ol>
-
+        <figure class="manual-diagram"><img src="assets/diagrams/thor-panel.svg" alt="AYN Thor with two screens, D-pad, sticks, face buttons, and rear controls"></figure>
+        <h2 id="control-key">Controller navigation</h2>
+        <table><thead><tr><th scope="col">Control</th><th scope="col">Action</th></tr></thead><tbody>
+        <tr><td>D-pad and Select</td><td>Move focus and activate a button. In an engine editor or clip panel, Select enters or leaves slider adjustment. Left/right makes fine changes and up/down makes coarse changes.</td></tr>
+        <tr><td>B</td><td>In the engine browser, engine editor, or Control Clip panel, returns one level. If a slider is being adjusted, the first press leaves adjustment.</td></tr>
+        <tr><td>X</td><td>Cycles Field, Rings, and Space in performance. In the engine browser or editor, auditions the sound.</td></tr>
+        <tr><td>L1 / R1</td><td>Switch between Amp ADSR, Filter ADSR, and the engine tab in the sound editor.</td></tr>
+        <tr><td>L2 / R2</td><td>Move between parameter pages within the engine tab.</td></tr>
+        <tr><td>Left stick / L3</td><td>Scrubs the selected path. Press the stick to rewind its playhead.</td></tr>
+        <tr><td>Start</td><td>Pauses or resumes path playback.</td></tr>
+        </tbody></table>
+        <p>Each parameter occupies a rectangular field. Drag within the field to edit, or use D-pad focus and Select. Double-tap a numeric field label to restore its default.</p>
         <h2 id="displays">The two displays</h2>
-        <p>On the upper display, head numbers identify the four read heads. In FX Zones, the colored dots mark effect centers and the numbered squares show the heads’ mix positions.</p>
-        <p>On <strong>Deck</strong>, tap <strong>Top</strong> to tilt both the rings and FX Zones. Tap <strong>Tilt</strong> to return to the overhead view. In either view, touch the FX surface to move the selected head’s mix or turn on <strong>Edit Field</strong> to drag a zone pin. In Volume, <strong>DEPTH</strong> on the lower display moves the active slice through the blob.</p>
-        <p>On the lower display, <strong>Engine</strong> shows the selected head’s waveform or envelope. The <strong>Grains</strong> and <strong>Pulsar</strong> window pickers sit below their previews. Open <strong>Edit Engine</strong> for the remaining engine settings.</p>
-
+        <p><strong>FIELD</strong> plays the material cells. <strong>RINGS</strong> shows the path loops and lets you scrub them. In <strong>SPACE</strong>, <strong>TERRAIN</strong> shows the sorted material and <strong>PRESSURE</strong> shows the contact captured in each path.</p>
+        <p>Open <strong>BANK</strong> to switch among eight banks. A bank has six gesture paths and its own <strong>TIME</strong>, <strong>SPECTRAL</strong>, or <strong>MIDI CC</strong> mode. The lower screen labels the Spectral tab <strong>SPECTR</strong>. The lower path strip shows which path you are editing and which ones are playing.</p>
         <nav class="page-nav" aria-label="Chapter navigation"><a class="page-nav-link" href="index.html"><span>Previous</span>Start</a><a class="page-nav-link next" href="playing.html"><span>Next</span>Playing</a></nav>
+        <h2 id="setup">Setup and output</h2>
+        <p><strong>SETUP</strong> opens MIDI I/O, MIDI Learn, Output and Record. Open <strong>FILES</strong> for Project and Web Transfer. To present Thor as a MIDI device to a computer, connect a USB data cable, start Shizuku with Wireless debugging and tap <strong>USB MIDI</strong>. In MIDI I/O, choose input and output independently. Open Record for the capture format and start/stop control. Back returns to the same position.</p>
+        <p><strong>SETUP → OUTPUT</strong> and the bank’s <strong>FX → OUTPUT</strong> open the same audio panel. Bank Level controls the active audio bank. Master, Buffer and Device Trim apply to the output stream. Jack Mode shows the active analog output setting when a jack is connected.</p>
+        <h2 id="chains">Scenes, chains and clips</h2>
+        <p>Use <strong>SCENES → Bank Clip</strong> for the current Corpus bank’s recorded parameter movements. Save As creates a new scene and Update writes to the selected scene. Open Library to manage scenes.</p>
+        <p>In <strong>SCENES → Chains</strong>, choose a scene or rest for each entry. Set its duration in beats or repeat the scene’s phrase. In the scene library’s Manage menu, Phrase Length lets you use the longest playing path, a selected path, or a fixed beat length. From Chain List, tap another saved chain to switch during playback. Pause holds the current position, Rewind restarts the chain and Loop returns to its first entry at the end.</p>
       </main>
-
-      <aside class="toc" aria-label="Manual navigation">
-        <div class="toc-section"><h2>Manual</h2><a href="index.html">Start</a><a href="interface.html" aria-current="page">Interface</a><a href="playing.html">Playing</a><a href="sound.html">Sound &amp; FX</a><a href="capture.html">Capture</a></div>
-        <div class="toc-section"><h2>On this page</h2><a href="#hardware">Panel layout</a><a href="#control-key">Control key</a><a href="#displays">The two displays</a></div>
-      </aside>
+      <aside class="toc" aria-label="On this page"><div class="toc-section"><h2>On this page</h2><a href="#hardware">AYN Thor panel layout</a><a href="#control-key">Controller navigation</a><a href="#displays">The two displays</a><a href="#setup">Setup and output</a><a href="#chains">Scenes and chains</a></div></aside>
     </div>
-    <footer class="manual-footer"><a href="index.html">s3g NOUT manual</a> · <a href="https://github.com/s3g/s3g-nout/releases">APK releases</a></footer>
-    <dialog class="media-lightbox" aria-label="Enlarged figure">
-      <form method="dialog"><button class="media-lightbox-close">Close</button></form>
-      <img alt="">
-    </dialog>
-    <script src="assets/lightbox.js"></script>
+    <footer class="manual-footer"><a href="index.html">s3g SLAB manual</a> · <a href="https://github.com/s3g/s3g-slab/releases">APK releases</a></footer>
   </body>
 </html>

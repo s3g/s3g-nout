@@ -25,7 +25,7 @@ final class RoutWaveCapture {
         this.target = target;
         this.result = result;
         blocks = new short[QUEUE][blockSamples];
-        writer = new Thread(this::write, "NOUT WAV writer");
+        writer = new Thread(this::write, "SLAB WAV writer");
         writer.start();
     }
 

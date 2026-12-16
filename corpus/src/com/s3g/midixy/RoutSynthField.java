@@ -42,6 +42,22 @@ final class RoutSynthField {
             paint.setStrokeWidth(Math.max(1, density * (focused ? 2 : 1)));
             paint.setColor(focused || active ? PanelStyle.ACCENT : PanelStyle.LINE);
             canvas.drawPath(polygons[cell], paint);
+            float dx = synth.drift.x[cell], dy = synth.drift.y[cell];
+            if (dx * dx + dy * dy > .0025f) {
+                int edge = 0, n = geometry.count[cell];
+                float furthest = -Float.MAX_VALUE;
+                for (int v = 0; v < n; v++) {
+                    int w = (v + 1) % n;
+                    float projection = (geometry.x[cell][v] + geometry.x[cell][w]) * synth.aspect * dx
+                            + (geometry.y[cell][v] + geometry.y[cell][w]) * dy;
+                    if (projection > furthest) { furthest = projection; edge = v; }
+                }
+                int w = (edge + 1) % n;
+                paint.setColor(0xffdfa978);
+                paint.setStrokeWidth(2f * density);
+                canvas.drawLine(width * geometry.x[cell][edge], height * (1 - geometry.y[cell][edge]),
+                        width * geometry.x[cell][w], height * (1 - geometry.y[cell][w]), paint);
+            }
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(focused || active ? PanelStyle.ACCENT : rest ? PanelStyle.DIM : PanelStyle.TEXT);
             if (rest && cell < RoutSynth.FIRST_REST && synth.corpus == null) continue;

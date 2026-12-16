@@ -1,16 +1,11 @@
-# s3g NOUT
+# s3g SLAB
 
-A dual-screen sampler and performance instrument for the AYN Thor. Play four
-independent heads across four sample rings, loop your gestures, and blend effects
-in a field you can reshape. The upper screen holds the rings and FX Zones. The
-lower screen holds the controls.
+s3g SLAB is a dual-screen sample instrument for the AYN Thor. Load a WAV
+or a folder, then draw paths through its fragments. Each bank has six paths.
+Choose a time-domain or spectral engine per path, record control movement, and
+recall the result as a scene. The level of each sounding path sets its plate in motion, changing which fragments the next pass can reach.
 
-[User manual](https://s3g.github.io/s3g-nout/) · [APK releases](https://github.com/s3g/s3g-nout/releases)
+[Manual](https://s3g.github.io/s3g-slab/) · [Releases](https://github.com/s3g/s3g-slab/releases) · [Build from source](DEVELOPMENT.md)
 
-![Square s3g NOUT performance capture showing the rings and FX Zones above the control panel and animated controller](docs/assets/thor-performance.png)
-
-The AYN Thor is the development target. The experimental Samsung Galaxy Tab S
-(SM-T700) build is archived.
-
-Development takes place here on GitHub. APK releases will be published here,
-with a pay-what-you-want edition planned for itch.io.
+SLAB updates existing s3g NOUT installations. Older scenes open with Drift at zero. Cutups paths open in Sample and Texture paths in Grains. Corpus is the active build. The earlier Deck and Engine Field source is
+retained for reference.

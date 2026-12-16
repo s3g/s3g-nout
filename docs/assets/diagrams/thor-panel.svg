@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1194" viewBox="0 0 1200 1194" role="img" aria-labelledby="title desc">
-  <title id="title">s3g NOUT control layout on the AYN Thor</title>
+  <title id="title">s3g SLAB control layout on the AYN Thor</title>
   <desc id="desc">An open Thor with numbered leaders to the upper and lower screens, left stick, D-pad, Select, A B X Y, right stick, and Start. A view of the hinge edge below shows the left and right rear button pairs.</desc>
   <defs>
     <style>
@@ -20,7 +20,7 @@
   </defs>
 
   <rect width="1200" height="1194" fill="#101719"/>
-  <text x="55" y="55" class="label">AYN THOR · s3g NOUT CONTROL SURFACE</text>
+  <text x="55" y="55" class="label">AYN THOR · s3g SLAB CONTROL SURFACE</text>
   <path d="M55 72H1145" class="leader"/>
 
   <!-- Lid, lower chassis and hinge. The active displays retain their front-facing proportions. -->

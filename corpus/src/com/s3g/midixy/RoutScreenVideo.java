@@ -108,7 +108,7 @@ final class RoutScreenVideo implements AutoCloseable {
                 rails.update();
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, rails.bitmap, 0);
             }
-            copyThread = new HandlerThread("NOUT screen copy");
+            copyThread = new HandlerThread("SLAB screen copy");
             copyThread.start();
             copyHandler = new Handler(copyThread.getLooper());
         } catch (IOException | RuntimeException failure) {

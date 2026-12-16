@@ -31,7 +31,7 @@ final class RoutMixerControl extends View {
     private boolean changing;
 
     RoutMixerControl(Context context, String label, String description, boolean fader, boolean bipolar,
-                     int max, int value, IntFunction<String> format, Runnable begin, IntConsumer change) {
+                     int max, int value, int defaultValue, IntFunction<String> format, Runnable begin, IntConsumer change) {
         super(context);
         density = getResources().getDisplayMetrics().density;
         paint.setTypeface(PanelStyle.regular(context));
@@ -47,6 +47,7 @@ final class RoutMixerControl extends View {
         setContentDescription(description);
         setFocusable(true);
         setClickable(true);
+        BoxTouch.bind(this, () -> adjust(defaultValue));
     }
 
     private float dp(float size) { return density * size; }

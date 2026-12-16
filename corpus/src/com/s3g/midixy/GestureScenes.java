@@ -16,11 +16,12 @@ final class GestureScenes {
     private static final int MIXER_EQ_VERSION = 26, EQ_FREQUENCY_VERSION = 27;
     private static final int MODULATION_VERSION = 28, SYNTH_EFFECT_VERSION = 29, ATTACK_CURVE_VERSION = 30;
     private static final int BANK_MUTE_VERSION = 31, MATERIAL_VERSION = 32, EXTENDED_MATERIAL = 33, DISTRIBUTED_RESTS = 34, CLIP_SLEW = 35;
-    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37;
+    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40;
     private static final int MAX_SAMPLES = GestureEngine.MAX_CAPTURE_MS / 8 + 2;
 
     static final class Scene {
         final GestureEngine.Take[] takes;
+        final RoutSceneChain.Phrase phrase;
         final int zRange;
         final GestureGroupMotion.State[] groupMotions;
         final GestureEngine.GroupBlend[] groupBlends;
@@ -69,6 +70,7 @@ final class GestureScenes {
             this.takes = takes;
             this.percussion = percussion == null ? null : percussion.copy();
             this.synth = synth == null ? null : synth.copy();
+            this.phrase = RoutSceneChain.Phrase.AUTO;
             this.bpm = bpm;
             this.master = master;
             this.effects = effects;
@@ -80,6 +82,7 @@ final class GestureScenes {
         }
 
         private Scene(Scene[] banks, int activeBank, int bpm, int master, RoutPercussionMix.Settings effects) {
+            this.phrase = RoutSceneChain.Phrase.AUTO;
             this.bpm = bpm;
             this.master = master;
             this.effects = effects;
@@ -94,6 +97,27 @@ final class GestureScenes {
             this.groupBlends = first.groupBlends;
             this.banks = banks.clone();
             this.activeBank = activeBank;
+        }
+
+        private Scene(Scene scene, RoutSceneChain.Phrase phrase) {
+            this.phrase = phrase;
+            this.takes = scene.takes;
+            this.zRange = scene.zRange;
+            this.groupMotions = scene.groupMotions;
+            this.groupBlends = scene.groupBlends;
+            this.activeBank = scene.activeBank;
+            this.bpm = scene.bpm;
+            this.master = scene.master;
+            this.percussion = scene.percussion;
+            this.synth = scene.synth;
+            this.effects = scene.effects;
+            this.modulation = scene.modulation;
+            this.muted = scene.muted;
+            this.banks = scene.banks;
+        }
+
+        Scene withPhrase(RoutSceneChain.Phrase setting) {
+            return phrase.setting() == setting.setting() ? this : new Scene(this, setting);
         }
 
         static Scene withBanks(Scene[] banks, int activeBank) {
@@ -162,7 +186,8 @@ final class GestureScenes {
     static void write(DataOutputStream out, Scene scene) throws IOException {
         out.writeInt(MAGIC);
         Scene[] banks = scene.banks == null ? new Scene[] {scene} : scene.banks;
-        int version = CELL_TRANSITIONS;
+        int version = scene.phrase.setting() == 0 ? CORPUS_ENVELOPES : PHRASE_VERSION;
+        for (Scene bank : banks) if (bank.synth != null) { version = PLATE_DRIFT; break; }
 
         out.writeInt(version);
         if (version >= LEGACY_PERCUSSION) {
@@ -175,6 +200,7 @@ final class GestureScenes {
             out.writeByte(scene.activeBank);
         }
         for (Scene bank : banks) writeBank(out, bank, version);
+        if (version >= PHRASE_VERSION) out.writeShort(scene.phrase.setting());
     }
 
     private static boolean hasAttackCurves(RoutDrumPatch[] patches) {
@@ -248,13 +274,14 @@ final class GestureScenes {
                 out.writeFloat(material.cellY[cell]);
                 out.writeByte(material.cellSize[cell]);
             }
+            if (version >= PLATE_DRIFT) material.drift.write(out);
         }
     }
 
     static Scene read(DataInputStream in) throws IOException {
         if (in.readInt() != MAGIC) throw new IOException("Unsupported scene format");
         int version = in.readInt();
-        if (version < 1 || version > CELL_TRANSITIONS) {
+        if (version < 1 || version > PLATE_DRIFT) {
             throw new IOException("Unsupported scene format");
         }
         Scene result;
@@ -278,6 +305,14 @@ final class GestureScenes {
             result = Scene.withBanks(banks, activeBank, bpm, master, effects);
         } else {
             result = readBank(in, version, null, 0);
+        }
+        if (version >= PHRASE_VERSION) {
+            int setting = in.readShort();
+            try {
+                result = result.withPhrase(RoutSceneChain.Phrase.fromSetting(setting));
+            } catch (IllegalArgumentException invalid) {
+                throw new IOException("Invalid scene phrase", invalid);
+            }
         }
         if (in.read() != -1) throw new IOException("Unexpected scene data");
         return result;
@@ -375,6 +410,7 @@ final class GestureScenes {
             synth.updateMix();
         }
         boolean muted = version >= BANK_MUTE_VERSION && in.readBoolean();
+        if (synth != null && version < PLATE_DRIFT) synth.drift.amount = 0;
         if (version >= MATERIAL_VERSION && synth != null) {
             boolean mode = in.readBoolean();
             if (version >= ENGINE_DOMAINS) {
@@ -384,7 +420,8 @@ final class GestureScenes {
             synth.materialId = in.readUTF();
             synth.materialName = in.readUTF();
             synth.materialSort = bounded(in.readUnsignedByte(), 0, NoutCorpus.SORT.length - 1);
-            int parameters = version >= CELL_TRANSITIONS ? NoutSamplePatch.PARAMETERS
+            int parameters = version >= CORPUS_ENVELOPES ? NoutSamplePatch.PARAMETERS
+                    : version >= CELL_TRANSITIONS ? NoutSamplePatch.CELL_FADE_PARAMETERS
                     : version >= ENGINE_DOMAINS ? NoutSamplePatch.DOMAIN_PARAMETERS
                     : version >= EXTENDED_MATERIAL ? NoutSamplePatch.EXTENDED_PARAMETERS : NoutSamplePatch.LEGACY_PARAMETERS;
             NoutSamplePatch[][] patches = version >= ENGINE_DOMAINS ? synth.samplePatches
@@ -399,6 +436,7 @@ final class GestureScenes {
                 for (int cell = RoutSynth.LEGACY_FIELD_CELLS; cell < RoutSynth.FIELD_CELLS; cell++) {
                     readSite(in, synth, cell);
                 }
+                if (version >= PLATE_DRIFT) synth.drift.read(in);
             } else {
                 synth.analysis = NoutAnalysis.LEGACY;
                 for (int i = 0; i < 4; i++) {

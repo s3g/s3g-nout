@@ -23,20 +23,22 @@ final class RoutPercussionAudio {
     private static final int CHANNELS = 2, BLOCK = RoutPercussionMix.BLOCK, RATE = 48_000, MAX_PENDING = 2048;
     private final Runnable reportFailure, outputChanged;
     private final Handler ui;
+    final SlabVoiceLevels plateLevels = new SlabVoiceLevels();
     final RoutOutputTrim outputTrim = new RoutOutputTrim();
     private final AtomicReferenceArray<NoutCorpusVoices.Target> corpusTargets =
             new AtomicReferenceArray<>(NoutCorpusVoices.SLOTS);
 
-    void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, float pressure,
+    void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
                   NoutSamplePatch patch, RoutPercussion.Route route) {
         NoutCorpusVoices.Target previous = corpusTargets.get(slot);
         if (corpus == null || !corpus.populated(cell)) {
             if (previous != null) corpusTargets.set(slot, null);
         } else if (previous == null || previous.corpus != corpus || previous.cell != cell
                 || previous.velocity != velocity || previous.articulation != articulation
-                || previous.pressure != pressure || previous.patch != patch || previous.route != route) {
+                || previous.pathArticulation != pathArticulation || previous.pressure != pressure
+                || previous.patch != patch || previous.route != route) {
             corpusTargets.set(slot, new NoutCorpusVoices.Target(corpus, cell, velocity, articulation,
-                    pressure, patch, route));
+                    pathArticulation, pressure, patch, route));
         }
     }
 
@@ -183,7 +185,7 @@ final class RoutPercussionAudio {
     private void startWorker() {
         worker = new Worker(requestedBurst);
         status(State.STARTING);
-        new Thread(worker, "NOUT audio").start();
+        new Thread(worker, "SLAB audio").start();
     }
 
     void restart() {
@@ -286,7 +288,7 @@ final class RoutPercussionAudio {
             } catch (RuntimeException | LinkageError error) {
                 if (running) {
                     failed = true;
-                    Log.e(TAG, "NOUT output stopped", error);
+                    Log.e(TAG, "SLAB output stopped", error);
                 }
             } finally {
                 running = false;
@@ -337,7 +339,7 @@ final class RoutPercussionAudio {
                 int minimumFrames = minimumBytes / (CHANNELS * Short.BYTES);
                 int queue = resize(track, profile.startingFrames(burst, BLOCK, minimumFrames, fast, capacity));
                 RoutDrumSynth synth = new RoutDrumSynth(rate, full, null);
-                synth.setCorpusVoices(new NoutCorpusVoices(rate, corpusTargets, synthEffects));
+                synth.setCorpusVoices(new NoutCorpusVoices(rate, corpusTargets, synthEffects, plateLevels));
                 RoutDrumSynth.BankPeaks meters = new RoutDrumSynth.BankPeaks(rate);
                 boolean wasMetering = false;
                 short[] wire = new short[BLOCK * CHANNELS], recordWire = new short[wire.length];

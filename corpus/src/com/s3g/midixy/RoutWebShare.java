@@ -91,7 +91,7 @@ final class RoutWebShare implements AutoCloseable {
     private final ServerSocket server;
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(4), task -> new Thread(task, "NOUT transfer client"));
+            new ArrayBlockingQueue<>(4), task -> new Thread(task, "SLAB transfer client"));
     private volatile boolean closed;
     private long pairAfter;
 
@@ -110,7 +110,7 @@ final class RoutWebShare implements AutoCloseable {
             throw failure;
         }
         authority = address.getHostAddress() + ":" + server.getLocalPort();
-        new Thread(this::listen, "NOUT transfer listener").start();
+        new Thread(this::listen, "SLAB transfer listener").start();
     }
 
     String url() { return "http://" + authority + "/"; }
@@ -175,7 +175,7 @@ final class RoutWebShare implements AutoCloseable {
             } else if (method.equals("GET") && path.startsWith("/file/")) {
                 sendFile(out, path.substring("/file/".length()));
             } else if (closed || !equal(token, headers.get("x-rout-token"))) {
-                respond(out, "401 Unauthorized", "Pair with NOUT to transfer files.");
+                respond(out, "401 Unauthorized", "Pair with SLAB to transfer files.");
             } else if (method.equals("GET") && path.equals("/files")) {
                 listFiles(out, null);
             } else if (method.equals("POST") && path.equals("/download") && origin != null) {
@@ -192,7 +192,7 @@ final class RoutWebShare implements AutoCloseable {
         List<Entry> entries;
         try { entries = library.list(); }
         catch (IOException | RuntimeException failure) {
-            respond(out, "500 Internal Server Error", "Could not read the NOUT folder. Check it on the Thor.");
+            respond(out, "500 Internal Server Error", "Could not read the SLAB folder. Check it on the Thor.");
             return;
         }
         StringBuilder list = new StringBuilder(library.writable() ? "1" : "0");
@@ -253,7 +253,7 @@ final class RoutWebShare implements AutoCloseable {
     private void receiveFile(Socket client, InputStream in, DataOutputStream out, Map<String, String> headers)
             throws IOException {
         if (!library.writable()) {
-            respond(out, "409 Conflict", "Choose a NOUT folder on the Thor before sending files.");
+            respond(out, "409 Conflict", "Choose a SLAB folder on the Thor before sending files.");
             return;
         }
         String name, relativeFolder;
@@ -294,7 +294,7 @@ final class RoutWebShare implements AutoCloseable {
                 try { saved = library.receive(name, relativeFolder, length, in); }
                 catch (EOFException interrupted) { throw interrupted; }
                 catch (IOException | RuntimeException failure) {
-                    respond(out, "422 Unprocessable Content", "Could not save the file. Check its format and the NOUT folder.");
+                    respond(out, "422 Unprocessable Content", "Could not save the file. Check its format and the SLAB folder.");
                     return;
                 }
                 if (uploaded.size() >= 512) uploaded.remove(uploaded.keySet().iterator().next());

@@ -15,11 +15,13 @@ final class NoutSamplePatch {
 
         final String label;
         Engine(String label) { this.label = label; }
+        // These ordinals remain valid in previously saved patches.
+        Engine supported() { return this == CUTUPS ? SAMPLE : this == TEXTURE ? GRAINS : this; }
         boolean legacyDirect() { return ordinal() <= LOOP.ordinal(); }
         boolean spectral() { return this == SPECTRAL || resynthesis(); }
         boolean resynthesis() { return this == PRISM || this == MORPH; }
         boolean overlap() {
-            return this == GRAINS || this == WEAVE || this == PULSAR || this == TEXTURE || this == SPECTRAL;
+            return this == GRAINS || this == WEAVE || this == PULSAR || this == SPECTRAL;
         }
     }
 
@@ -34,7 +36,11 @@ final class NoutSamplePatch {
             PULSE_RATE = 44, FORM = 45, PULSE_WINDOW = 46, OMIT = 47, BURST = 48,
             PRISM_MODE = 49, BLUR = 50, DECAY = 51, TILT = 52, SMEAR = 53,
             MORPH_MODE = 54, AMPLITUDE = 55, FREQUENCY = 56, PARTNER = 57, OFFSET = 58, TEXTURE_SOURCE = 59, CELL_FADE = 60;
-    static final int LEGACY_PARAMETERS = 5, EXTENDED_PARAMETERS = 10, DOMAIN_PARAMETERS = 60, PARAMETERS = 61;
+    static final int AMP_ATTACK = 61, AMP_DECAY = 62, AMP_SUSTAIN = 63, AMP_RELEASE = 64, AMP_CURVE = 65,
+            FILTER_ATTACK = 66, FILTER_DECAY = 67, FILTER_SUSTAIN = 68, FILTER_RELEASE = 69, FILTER_CURVE = 70,
+            FILTER_CUTOFF = 71, FILTER_RESONANCE = 72, FILTER_PEAK = 73, FILTER_AMOUNT = 74;
+    static final int LEGACY_PARAMETERS = 5, EXTENDED_PARAMETERS = 10, DOMAIN_PARAMETERS = 60,
+            CELL_FADE_PARAMETERS = 61, PARAMETERS = 75;
 
     static final class Control {
         final String label, unit;
@@ -54,6 +60,10 @@ final class NoutSamplePatch {
 
         String display(int value) {
             if (choices.length > 0) return choices[value - min];
+            if (unit.equals("PEAK")) return value == 0 ? "OFF" : value + " HZ";
+            if (unit.equals("CUTOFF")) return value == max ? "OPEN" : value + " HZ";
+            if (unit.equals("CURVE") && value == 0) return "LINEAR";
+            if (unit.equals("CURVE")) return (value > 0 ? "+" : "") + value + " %";
             if (unit.equals("FADE")) return value == 0 ? "AUTO" : value + " MS";
             if (unit.equals("CHZ")) return value == 0 ? "BASE RATE" : String.format(Locale.ROOT, "%.2f HZ", value / 100f);
             if (unit.equals("MHZ")) return value == 0 ? "BASE RATE" : String.format(Locale.ROOT, "%.1f HZ", value / 10f);
@@ -111,10 +121,18 @@ final class NoutSamplePatch {
         choices("MODE", 0, "MORPH", "IMPRINT"), slider("AMPLITUDE", 0, 100, 50, "%"),
         slider("FREQUENCY", 0, 100, 35, "%"), slider("PARTNER", 0, 128, 0, "PARTNER"),
         slider("OFFSET", -100, 100, 0, "%"), choices("REGION MAP", 0, "CORPUS CELL", "EQUAL"),
-        slider("CELL FADE", 0, 500, 0, "FADE")
+        slider("CELL FADE", 0, 500, 0, "FADE"),
+        slider("ATTACK", 0, 5000, 0, "MS"), slider("DECAY", 0, 5000, 0, "MS"),
+        slider("SUSTAIN", 0, 100, 100, "%"), slider("RELEASE", 0, 5000, 0, "MS"),
+        slider("ATTACK CURVE", -100, 100, 0, "CURVE"),
+        slider("ATTACK", 0, 5000, 0, "MS"), slider("DECAY", 0, 5000, 100, "MS"),
+        slider("SUSTAIN", 0, 100, 0, "%"), slider("RELEASE", 0, 5000, 0, "MS"),
+        slider("ATTACK CURVE", -100, 100, 0, "CURVE"),
+        slider("CUTOFF", 40, 20000, 20000, "CUTOFF"), slider("RESONANCE", 0, 100, 0, "%"),
+        slider("PEAK CUTOFF", 0, 20000, 0, "PEAK"), slider("ENV AMOUNT", -100, 100, 0, "%")
     };
 
-    static final Engine[] TIME = {Engine.SAMPLE, Engine.CUTUPS, Engine.GRAINS, Engine.WEAVE, Engine.PULSAR, Engine.TEXTURE};
+    static final Engine[] TIME = {Engine.SAMPLE, Engine.GRAINS, Engine.WEAVE, Engine.PULSAR};
     static final Engine[] SPECTRAL = {Engine.SPECTRAL, Engine.PRISM, Engine.MORPH};
     static final NoutSamplePatch SAMPLE = defaults(Engine.SAMPLE);
     static final NoutSamplePatch GRAIN = defaults(Engine.GRAINS);
@@ -133,13 +151,13 @@ final class NoutSamplePatch {
         ratio = (float) Math.pow(2, value(PITCH) / 12.0);
     }
 
-    private static NoutSamplePatch defaults(Engine engine) {
+    static NoutSamplePatch defaults(Engine engine) {
+        engine = engine.supported();
         int[] values = new int[PARAMETERS];
         for (int i = 0; i < values.length; i++) values[i] = CONTROLS[i].initial;
         switch (engine) {
             case SAMPLE: values[SPREAD] = 20; values[SIZE] = 85; values[DENSITY] = 24; break;
             case WEAVE: values[LAYERS] = 3; values[PAN] = 65; values[ORIGIN] = 0; break;
-            case TEXTURE: values[DENSITY] = 6; values[SIZE] = 220; values[SEED] = 1; values[WRAP] = 1; break;
             case SPECTRAL: values[DENSITY] = 4; values[SIZE] = 410; break;
             case PRISM: case MORPH: values[POSITION] = 50; break;
             case PULSAR: values[PULSE_RATE] = 520; values[PULSE_WINDOW] = 1; break;
@@ -169,8 +187,15 @@ final class NoutSamplePatch {
 
     NoutSamplePatch engine(Engine next) {
         if (next.legacyDirect()) return engine(Engine.SAMPLE).with(PLAY, next.ordinal()).with(VARIATION, 3);
-        if (next == engine) return this;
-        return defaults(next).with(PITCH, values[PITCH]).with(SPREAD, values[SPREAD]).with(JOIN, values[JOIN]).with(CELL_FADE, values[CELL_FADE]);
+        return next == engine ? this : engineDefaults(next);
+    }
+
+    NoutSamplePatch engineDefaults(Engine next) {
+        next = next.supported();
+        int[] settings = defaults(next).values;
+        for (int shared : new int[]{PITCH, SPREAD, JOIN, CELL_FADE}) settings[shared] = values[shared];
+        System.arraycopy(values, AMP_ATTACK, settings, AMP_ATTACK, PARAMETERS - AMP_ATTACK);
+        return new NoutSamplePatch(next, settings, null, false);
     }
 
     boolean same(NoutSamplePatch other) {
@@ -213,6 +238,6 @@ final class NoutSamplePatch {
                 values[WRAP] = 0;
             }
         }
-        return new NoutSamplePatch(engine, values, null, false);
+        return new NoutSamplePatch(engine.supported(), values, null, false);
     }
 }

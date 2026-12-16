@@ -22,7 +22,7 @@ import static android.provider.DocumentsContract.Document.MIME_TYPE_DIR;
 
 /** Backup destination in the Documents tree granted through Android Files. */
 final class RoutDocuments {
-    static final String NAME = "s3g NOUT";
+    static final String NAME = "s3g SLAB";
     static final String SAMPLES = "Samples";
     private static final String RECORDINGS = "Recordings";
     static final Uri DOCUMENTS = DocumentsContract.buildDocumentUri(
@@ -44,10 +44,12 @@ final class RoutDocuments {
             if (details == null || !details.moveToFirst() || !MIME_TYPE_DIR.equals(details.getString(1))) {
                 throw new IOException("The selected folder is unavailable");
             }
-            if (NAME.equals(details.getString(0))) return new RoutDocuments(resolver, parent);
+            if (NAME.equals(details.getString(0)) || "s3g NOUT".equals(details.getString(0))) return new RoutDocuments(resolver, parent);
         }
         RoutDocuments parentFolder = new RoutDocuments(resolver, parent);
-        return new RoutDocuments(resolver, parentFolder.directory(NAME, true));
+        Uri existing = parentFolder.directory(NAME, false);
+        if (existing == null) existing = parentFolder.directory("s3g NOUT", false);
+        return new RoutDocuments(resolver, existing != null ? existing : parentFolder.directory(NAME, true));
     }
 
     private Uri directory(String name, boolean create) throws IOException {
@@ -86,7 +88,7 @@ final class RoutDocuments {
         Cursor cursor = resolver.query(children, new String[] {
                 COLUMN_DOCUMENT_ID, COLUMN_DISPLAY_NAME, COLUMN_MIME_TYPE, COLUMN_SIZE
         }, null, null, null);
-        if (cursor == null) throw new IOException("Cannot read the NOUT folder");
+        if (cursor == null) throw new IOException("Cannot read the SLAB folder");
         return cursor;
     }
 

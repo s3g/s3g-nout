@@ -6,26 +6,30 @@ import static com.s3g.midixy.NoutSamplePatch.*;
 
 /** Fixed voice pool. Fragment selection and handoffs happen at render boundaries in the audio worker. */
 final class NoutCorpusVoices {
-    private static final int[] MOTIF = {0, 2, 4, 1, 5, 3, 6, 2};
     private static final int[] BURST_ON = {1, 2, 3, 4, 1, 2, 3, 4, 8};
     private static final int[] BURST_OFF = {0, 1, 1, 1, 1, 2, 3, 4, 8};
-    private static final int[] SCALES = {0xfff, 0xab5, 0x5ad, 0x295, 0x4a9, 0x555};
     private static final int WINDOW_STEPS = 512;
     private static final float[][] WINDOWS = windows();
     static final int PREVIEW = GestureEngine.MIDI_BANKS * GestureEngine.LANES;
     static final int SLOTS = PREVIEW + 1;
     static final class Target {
         final NoutCorpus corpus;
-        final int cell, velocity, articulation;
+        final int cell, velocity, articulation, pathArticulation;
         final float pressure;
         final NoutSamplePatch patch;
         final RoutPercussion.Route route;
         Target(NoutCorpus corpus, int cell, int velocity, int articulation, float pressure,
                NoutSamplePatch patch, RoutPercussion.Route route) {
+            this(corpus, cell, velocity, articulation, 0, pressure, patch, route);
+        }
+
+        Target(NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
+               NoutSamplePatch patch, RoutPercussion.Route route) {
             this.corpus = corpus;
             this.cell = cell;
             this.velocity = velocity;
             this.articulation = articulation;
+            this.pathArticulation = pathArticulation;
             this.pressure = pressure;
             this.patch = patch;
             this.route = route;
@@ -52,17 +56,18 @@ final class NoutCorpusVoices {
         final Reader[] voices = new Reader[24];
         final float[] sends = new float[4];
         final NoutSpectral spectral = new NoutSpectral();
-        final int[] cutSequence = new int[64];
         final RoutMixerEq.Filter eq;
-        Target current;
-        int random, eventRandom, fragment = -1, prior = -1, clock, cuts, events, active;
-        int appliedSeed, anchor, cut, cutCount, fadeIn, fadeInLength;
+        final NoutEnvelope envelope;
+        Target current, releaseSource;
+        int random, eventRandom, fragment = -1, prior = -1, clock, events, active;
+        int appliedSeed, anchor, fadeIn, fadeInLength, sourceArticulation;
         double sourcePhase;
         float left, right, filterL, filterR, coefficient = 1;
         boolean running;
         double pitchRatio;
 
-        Head(int index, RoutMixerEq.Table table) {
+        Head(int index, int rate, RoutMixerEq.Table table) {
+            envelope = new NoutEnvelope(rate);
             random = (index + 1) * 8191;
             for (int i = 0; i < voices.length; i++) voices[i] = new Reader();
             eq = new RoutMixerEq.Filter(table);
@@ -84,6 +89,7 @@ final class NoutCorpusVoices {
 
     private final int rate;
     private final float mixSlew;
+    private final SlabVoiceLevels plateLevels;
     private final AtomicReferenceArray<Target> targets;
     private final AtomicReferenceArray<RoutSynthBankFx.Settings> settings;
     private final RoutSynthBankFx[] bankEffects = new RoutSynthBankFx[GestureEngine.MIDI_BANKS];
@@ -91,12 +97,18 @@ final class NoutCorpusVoices {
 
     NoutCorpusVoices(int rate, AtomicReferenceArray<Target> targets,
                      AtomicReferenceArray<RoutSynthBankFx.Settings> settings) {
+        this(rate, targets, settings, null);
+    }
+
+    NoutCorpusVoices(int rate, AtomicReferenceArray<Target> targets,
+                     AtomicReferenceArray<RoutSynthBankFx.Settings> settings, SlabVoiceLevels plateLevels) {
+        this.plateLevels = plateLevels;
         this.rate = rate;
         this.targets = targets;
         this.settings = settings;
         mixSlew = 1f / Math.max(1, rate * .006f);
         RoutMixerEq.Table eq = new RoutMixerEq.Table(rate);
-        for (int i = 0; i < heads.length; i++) heads[i] = new Head(i, eq);
+        for (int i = 0; i < heads.length; i++) heads[i] = new Head(i, rate, eq);
         for (int i = 0; i < bankEffects.length; i++) bankEffects[i] = new RoutSynthBankFx(rate, RoutPercussionMix.BLOCK);
     }
 
@@ -106,20 +118,34 @@ final class NoutCorpusVoices {
             Head head = heads[i];
             Target previous = head.current, next = targets.get(i);
             if (previous != next) {
-                boolean newCell = next != null && (previous == null || next.cell != previous.cell
-                        || next.corpus != previous.corpus || next.articulation != previous.articulation
+                boolean newGate = next != null && (previous == null || next.corpus != previous.corpus
+                        || next.articulation != previous.articulation
+                        || next.pathArticulation != previous.pathArticulation && NoutEnvelope.shapesPath(next.patch));
+                boolean newCell = next != null && (newGate || next.cell != previous.cell
                         || next.patch.engine != previous.patch.engine
                         || next.patch.engine == Engine.SAMPLE && next.patch.values[PLAY] != previous.patch.values[PLAY]);
                 head.current = next;
-                if (newCell || next == null) {
+                Target tail = head.releaseSource;
+                if (next == null) {
+                    head.envelope.release();
+                    head.releaseSource = head.envelope.releasingSource() ? previous : null;
+                } else {
+                    head.releaseSource = null;
+                    head.envelope.prepare(next.patch);
+                    if (newGate) {
+                        head.sourceArticulation++;
+                        head.envelope.start(!head.running);
+                    }
+                }
+                if (head.releaseSource == null && (newCell || next == null)) {
                     if (newCell) {
-                        head.clock = head.cuts = head.events = head.cutCount = head.appliedSeed = 0;
+                        head.clock = head.events = head.appliedSeed = 0;
                         head.fragment = head.prior = -1;
                         head.sourcePhase = next.patch.value(SCAN_RATE) < 0 ? .999f : 0;
                     }
                     if (next != null && (previous == null || next.corpus != previous.corpus
                             || next.patch.engine != previous.patch.engine)) head.pitchRatio = next.patch.ratio;
-                    changeCell(head, previous, next);
+                    changeCell(head, previous == null ? tail : previous, next);
                 }
                 if (next != null) {
                     head.eq.prepare(next.route.eq);
@@ -166,21 +192,30 @@ final class NoutCorpusVoices {
             RoutSynthBankFx.Settings choice = settings.get(bank);
             bankEffects[bank].begin(choice == null ? RoutSynthBankFx.Settings.DEFAULT : choice, end - start);
         }
+        if (plateLevels != null) plateLevels.beginBlock();
+        float decay = plateLevels == null ? 0 : (float)Math.exp(-(end - start) / (rate * .080));
         for (int i = 0; i < heads.length; i++) {
             Head head = heads[i];
-            if (!head.running) continue;
-            Target target = head.current;
-            RoutPercussion.Route route = target == null ? null : target.route;
+            boolean measure = plateLevels != null && i != PREVIEW;
+            if (!head.running) {
+                if (measure) plateLevels.publish(i, -1, 0, decay);
+                continue;
+            }
+            float peak = 0;
+            Target live = head.current;
+            Target target = live == null ? head.releaseSource : live;
+            RoutPercussion.Route route = live == null ? null : live.route;
             int bank = i == PREVIEW ? -1 : i / GestureEngine.LANES;
             RoutSynthBankFx bankFx = bank < 0 ? null : bankEffects[bank];
-            boolean nativeOutput = head.spectral.render(target, end - start, rate);
+            boolean nativeOutput = head.spectral.render(target, end - start, rate, head.sourceArticulation);
             boolean launchReaders = target != null && !target.patch.engine.resynthesis();
             boolean glide = launchReaders && target.patch.glidePitch;
             double ratioStep = glide ? (target.patch.ratio - head.pitchRatio) / (end - start) : 0;
             if (target != null && !glide) head.pitchRatio = target.patch.ratio;
             for (int frame = start; frame < end; frame++) {
                 head.pitchRatio += ratioStep;
-                if (launchReaders && head.clock != Integer.MAX_VALUE && head.clock-- <= 0) launch(head, target);
+                if (launchReaders && (live != null || head.releaseSource != null)
+                        && head.clock != Integer.MAX_VALUE && head.clock-- <= 0) launch(head, target);
                 float incoming = head.incomingGain();
                 if (head.fadeIn > 0) head.fadeIn--;
                 int local = 2 * (frame - start);
@@ -243,13 +278,18 @@ final class NoutCorpusVoices {
                         head.voices[head.active] = voice;
                     } else iVoice++;
                 }
-                if (target == null && head.active == 0 && !nativeOutput) {
+                if (head.current == null && head.releaseSource == null && head.active == 0 && !nativeOutput) {
                     head.running = false;
                     head.filterL = head.filterR = 0;
                     break;
                 }
-                head.filterL += head.coefficient * (l - head.filterL);
-                head.filterR += head.coefficient * (r - head.filterR);
+                head.envelope.apply(l, r);
+                if (head.releaseSource != null && !head.envelope.releasingSource()) {
+                    changeCell(head, head.releaseSource, null);
+                    head.releaseSource = null;
+                }
+                head.filterL += head.coefficient * (head.envelope.left - head.filterL);
+                head.filterR += head.coefficient * (head.envelope.right - head.filterR);
                 l = head.filterL;
                 r = head.filterR;
                 if (head.eq.active()) {
@@ -264,6 +304,7 @@ final class NoutCorpusVoices {
                 }
                 l *= head.left;
                 r *= head.right;
+                if (measure) peak = Math.max(peak, Math.max(Math.abs(l), Math.abs(r)));
                 if (bankFx != null) {
                     int offset = 2 * (frame - start);
                     if (route != null) bankFx.feedEnsemble(offset, l, r, route.ensemble);
@@ -279,6 +320,7 @@ final class NoutCorpusVoices {
                     stereo[2 * frame + 1] += r;
                 }
             }
+            if (measure) plateLevels.publish(i, target == null ? -1 : target.cell, peak, decay);
         }
         for (int bank = 0; bank < bankEffects.length; bank++) {
             bankEffects[bank].mixDrive(stereo, start, end, fx, meters, bank);
@@ -298,9 +340,7 @@ final class NoutCorpusVoices {
         boolean grain = engine == Engine.GRAINS;
         boolean weave = engine == Engine.WEAVE;
         boolean pulsar = engine == Engine.PULSAR;
-        boolean texture = engine == Engine.TEXTURE;
         boolean spectral = engine == Engine.SPECTRAL;
-        boolean cutups = engine == Engine.CUTUPS;
         int play = patch.values[PLAY];
         int process = grain ? patch.values[PROCESS] : 0;
         float strength = patch.value(STRENGTH) * .01f;
@@ -311,9 +351,7 @@ final class NoutCorpusVoices {
             head.eventRandom = seed * 8191 + corpus.neighbor(target.cell, 0) * 65537;
         }
         int choices = neighborhood(target, patch);
-        int group = patch.values[GROUP];
-        int textureMode = patch.values[MODE];
-        boolean chooseFragment = cutups ? head.cuts == 0 : engine != Engine.SAMPLE || play != 3;
+        boolean chooseFragment = engine != Engine.SAMPLE || play != 3;
         boolean keepAnchor = process == 1 && strength > 0 && event % Math.max(2, Math.round(16 * strength)) != 0;
         if (chooseFragment && !keepAnchor || head.fragment < 0) {
             int variation = engine == Engine.SAMPLE ? patch.values[VARIATION] : 3;
@@ -341,30 +379,7 @@ final class NoutCorpusVoices {
         float pan = 0, level = 1;
         boolean backwards = engine == Engine.SAMPLE && (play == 1 || play == 3 && event % 2 == 1);
         boolean loopSource = false, skip = false;
-        if (texture) {
-            int part = event % group;
-            int range = patch.values[RANGE];
-            int semitones;
-            if (textureMode == 2) semitones = Math.round(range * MOTIF[part] / 6f);
-            else if (textureMode == 3) semitones = part == 0 ? 0 : (part % 2 == 1 ? range : -range) / 2;
-            else semitones = head.random(2 * range + 1) - range;
-            step *= Math.pow(2, quantize(semitones, patch.values[SCALE]) / 12d);
-            if (patch.value(TEXTURE_RATE) != 0) distance = Math.round(rate * 100f / patch.value(TEXTURE_RATE));
-            if (textureMode == 1) distance = part == group - 1 ? 2 * distance : distance * 2 / 3;
-            if (textureMode == 3 && part > 0) { count = count * 2 / 5; distance = distance / 2; }
-            distance = Math.max(32, Math.round(distance * (1 + head.bipolar() * patch.value(SCATTER) * .006f)));
-            pan = head.bipolar() * patch.value(WIDTH) * .01f;
-            loopSource = patch.values[WRAP] == 1;
-            if (patch.values[TEXTURE_SOURCE] == 1) {
-                int regions = Math.min(patch.values[REGIONS], Math.max(1, sourceLength / 3));
-                int region = textureMode == 2 || textureMode == 3
-                        ? Math.min(regions - 1, part * regions / group) : head.random(regions);
-                int first = sourceLength * region / regions;
-                sourceLength = sourceLength * (region + 1) / regions - first;
-                source += first;
-            }
-        }
-        if (grain || weave && patch.values[LAYERS] > 0 || pulsar && patch.value(PULSE_RATE) > 0 || cutups) {
+        if (grain || weave && patch.values[LAYERS] > 0 || pulsar && patch.value(PULSE_RATE) > 0) {
             if (patch.value(PITCH_SPRAY) > 0) step *= Math.pow(2, head.bipolar() * patch.value(PITCH_SPRAY) / 12d);
             if (patch.value(REVERSE_CHANCE) > 0) backwards = head.random(100) < patch.value(REVERSE_CHANCE);
             if (patch.value(LEVEL_VAR) > 0) level -= head.random(101) * patch.value(LEVEL_VAR) * .0001f;
@@ -409,35 +424,11 @@ final class NoutCorpusVoices {
             sourceLength = NoutCorpus.SPECTRAL_FRAMES;
             distance = Math.max(distance, count / 3);
         }
-        if (cutups) {
-            int order = patch.values[CUT_ORDER];
-            if (order == 0) {
-                int trimmed = sourceLength;
-                sourceLength = Math.min(trimmed, Math.max(2, (int) (count * step)));
-                source += Math.min(trimmed - sourceLength, head.cuts * sourceLength / 3);
-                head.cuts = (head.cuts + 1) % 4;
-            } else {
-                int regions = Math.min(patch.values[REGIONS], Math.max(1, sourceLength / 3));
-                int repeats = patch.values[REPEATS];
-                if (event == 0 || event % repeats == 0 || regions != head.cutCount)
-                    head.cut = cutIndex(head, order, regions, event / repeats);
-                int first = sourceLength * head.cut / regions;
-                sourceLength = sourceLength * (head.cut + 1) / regions - first;
-                source += first;
-                head.cuts = (event + 1) % (regions * repeats);
-            }
-            if (patch.value(CUT_RATE) > 0) distance = Math.round(rate * 10 / patch.value(CUT_RATE));
-        }
-
         float jitter = patch.value(JITTER) * (pulsar ? .0045f : .009f);
         if (jitter > 0) distance = Math.max(1, Math.round(distance * (1 + head.bipolar() * jitter)));
         int full = Math.max(1, (int) Math.floor((sourceLength - 1) / step) + 1);
         int duration = spectral || loopSource ? count : engine.overlap() ? Math.min(count, full) : full;
-        if (cutups) {
-            if (patch.value(CUT_RATE) == 0) distance = Math.max(2, full - Math.min(full / 3, join));
-            duration = Math.min(full, Math.max(3, Math.round((distance + join) * patch.value(GATE) * .01f)));
-        }
-        if (engine.overlap() || cutups) head.clock = distance - 1;
+        if (engine.overlap()) head.clock = distance - 1;
         else if (play >= 2) head.clock = Math.max(2, duration - Math.min(duration / 3, join)) - 1;
         else head.clock = Integer.MAX_VALUE;
         if (skip || head.active == head.voices.length || duration < 3) return;
@@ -457,7 +448,7 @@ final class NoutCorpusVoices {
         chosen.length = sourceLength;
         chosen.duration = duration;
         int edge = window == 7 && weave ? samples(patch.value(EDGE)) : join;
-        chosen.attack = chosen.release = window == 0 && !texture ? Math.max(1, duration / 2)
+        chosen.attack = chosen.release = window == 0 ? Math.max(1, duration / 2)
                 : Math.max(1, Math.min(edge, duration / (window == 7 ? 2 : 3)));
         chosen.spectral = spectral;
         chosen.wrap = spectral || loopSource;
@@ -467,8 +458,8 @@ final class NoutCorpusVoices {
         int available = loopSource ? sourceLength - 1 : Math.max(0, sourceLength - (int) Math.ceil(duration * step));
         int origin = 0;
         if (spectral) origin = head.random(sourceLength);
-        else if (texture || grain || weave || pulsar) {
-            if (texture || weave && patch.values[LAYERS] == 0) origin = head.random(available + 1);
+        else if (grain || weave || pulsar) {
+            if (weave && patch.values[LAYERS] == 0) origin = head.random(available + 1);
             else if (keepAnchor) origin = Math.min(available, head.anchor);
             else {
                 origin = origin(head, patch, available, event, distance, sourceLength);
@@ -534,32 +525,6 @@ final class NoutCorpusVoices {
         return Math.min(available, Math.max(0, position));
     }
 
-    private static int cutIndex(Head head, int order, int count, int step) {
-        int position = step % count;
-        int previous = head.cutCount == count ? head.cut : 0;
-        boolean changed = head.cutCount != count;
-        head.cutCount = count;
-        switch (order) {
-            case 2: return count - 1 - position;
-            case 3:
-                int period = 2 * Math.max(1, count - 1);
-                int at = step % period;
-                return Math.min(count - 1, Math.min(at, period - at));
-            case 4: return head.random(count);
-            case 5: return Math.max(0, Math.min(count - 1, previous + head.random(3) - 1));
-            case 6:
-                if (changed || position == 0) {
-                    for (int i = 0; i < count; i++) head.cutSequence[i] = i;
-                    for (int i = count - 1; i > 0; i--) {
-                        int j = head.random(i + 1), value = head.cutSequence[i];
-                        head.cutSequence[i] = head.cutSequence[j];
-                        head.cutSequence[j] = value;
-                    }
-                }
-                return head.cutSequence[position];
-            default: return position;
-        }
-    }
 
     private int samples(float millis) { return Math.round(rate * millis / 1000); }
 
@@ -567,14 +532,6 @@ final class NoutCorpusVoices {
         return variation == 0 ? count : Math.max(3, Math.round(count * (1 + head.bipolar() * variation)));
     }
 
-    private static int quantize(int semitones, int scale) {
-        int mask = SCALES[scale];
-        for (int offset = 0; offset < 6; offset++) {
-            if ((mask & 1 << Math.floorMod(semitones - offset, 12)) != 0) return semitones - offset;
-            if ((mask & 1 << Math.floorMod(semitones + offset, 12)) != 0) return semitones + offset;
-        }
-        return semitones;
-    }
 
     private static int newQuality(int choice) { return choice == 0 ? 4 : choice == 1 ? 12 : 24; }
 
