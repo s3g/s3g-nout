@@ -39,11 +39,45 @@ final class RoutSynthGeometry {
         if (authored) buildHome(synth);
         for (int i = 0; i < size; i++) {
             int c = cells[i];
+            power[c] = .004f * synth.cellSize[c] * spacing[c] * spacing[c];
             siteX[c] = Math.max(0f, Math.min(1f, homeX[c] + synth.drift.x[c] * spacing[c] / aspect));
             siteY[c] = Math.max(0f, Math.min(1f, homeY[c] + synth.drift.y[c] * spacing[c]));
         }
+        if (synth.drift.moving || synth.drift.frozen) separateSites(synth);
         driftRevision = synth.drift.revision;
         revision++;
+    }
+
+    // Keep the power diagram playable even when adjacent plates drift toward each other.
+    private void separateSites(RoutSynth synth) {
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < size; i++) {
+                int a = cells[i];
+                for (int j = i + 1; j < size; j++) {
+                    int b = cells[j];
+                    float dx = (siteX[b] - siteX[a]) * aspect, dy = siteY[b] - siteY[a];
+                    float min = .30f * Math.min(spacing[a], spacing[b]);
+                    float length2 = dx * dx + dy * dy;
+                    if (length2 >= min * min) continue;
+                    float length = (float)Math.sqrt(length2);
+                    if (length < .00001f) { dx = homeX[b] >= homeX[a] ? 1f : -1f; dy = 0; }
+                    else { dx /= length; dy /= length; }
+                    float push = .5f * (min - length);
+                    siteX[a] = clampSite(siteX[a] - dx * push / aspect);
+                    siteY[a] = clampSite(siteY[a] - dy * push);
+                    siteX[b] = clampSite(siteX[b] + dx * push / aspect);
+                    siteY[b] = clampSite(siteY[b] + dy * push);
+                }
+            }
+        }
+        for (int i = 0; i < size; i++) {
+            int a = cells[i];
+            if (synth.cellSize[a] == 0) continue;
+            float nearest = spacing[a] * spacing[a];
+            for (int j = 0; j < size; j++) if (j != i)
+                nearest = Math.min(nearest, distance(a, siteX[cells[j]], siteY[cells[j]]));
+            power[a] = .004f * synth.cellSize[a] * nearest;
+        }
     }
 
     private void buildHome(RoutSynth synth) {

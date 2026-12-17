@@ -51,6 +51,11 @@ final class RoutMixerNavigation {
             showModulation(strip.get("LEVEL"), bank, synth, i, RoutModulation.Parameter.LEVEL, mixer);
             showModulation(strip.get("PAN"), bank, synth, i, RoutModulation.Parameter.PAN, mixer);
             showModulation(strip.get("DELAY"), bank, synth, i, RoutModulation.Parameter.DELAY, mixer);
+            View ensemble = strip.get("ENSEMBLE");
+            if (ensemble instanceof RoutMixerControl) {
+                float playback = mixer.mixerReadback(bank, i, NoutParameterClip.ENSEMBLE);
+                ((RoutMixerControl) ensemble).showModulation(playback, !Float.isNaN(playback));
+            }
             showModulation(strip.get("REVERB"), bank, synth, i, RoutModulation.Parameter.REVERB, mixer);
         }
     }
@@ -59,7 +64,10 @@ final class RoutMixerNavigation {
                                 RoutModulation.Parameter parameter, RoutModulationMixer mixer) {
         if (!(view instanceof RoutMixerControl)) return;
         RoutMixerControl control = (RoutMixerControl) view;
-        control.showModulation(mixer.effective(bank, synth, strip, parameter, control.basePosition()));
+        float playback = synth ? mixer.mixerReadback(bank, strip, parameter.ordinal()) : Float.NaN;
+        if (Float.isNaN(playback))
+            control.showModulation(mixer.effective(bank, synth, strip, parameter, control.basePosition()), false);
+        else control.showModulation(playback, true);
     }
 
     void move(int horizontal, int vertical) {

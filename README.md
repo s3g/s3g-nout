@@ -1,7 +1,7 @@
 # s3g SLAB
 
-s3g SLAB is a dual-screen sample instrument for the AYN Thor. Load a WAV
-or a folder, then draw paths through its fragments. Each bank has six paths.
+s3g SLAB is a dual-screen sample instrument for the AYN Thor. Load one or more WAVs
+or a folder, then draw paths through the resulting field. Each bank has six paths.
 Choose a time-domain or spectral engine per path, record control movement, and
 recall the result as a scene. The level of each sounding path sets its plate in motion, changing which fragments the next pass can reach.
 

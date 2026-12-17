@@ -56,12 +56,41 @@ final class PanelStyle {
         button.setTextColor(colors(ink));
     }
 
+    static void choice(Button button) {
+        Context c = button.getContext();
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed}, menuSurface(c, ACTIVE_PANEL, ACCENT));
+        states.addState(new int[]{android.R.attr.state_focused}, menuSurface(c, PANEL, ACCENT));
+        states.addState(new int[0], menuSurface(c, PANEL, LINE));
+        button.setBackground(states);
+    }
+
+    static void engineOption(Button button, String name, boolean current, boolean cursor) {
+        String label = current ? "✓ " + name : name;
+        if (!TextUtils.equals(label, button.getText())) button.setText(label);
+        button.setContentDescription(name);
+        button.setSelected(current);
+        action(button, cursor ? ACTIVE_PANEL : BACK, current ? ACCENT : TEXT);
+        button.setForeground(cursor ? menuSurface(button.getContext(), 0x00000000, ACCENT) : null);
+    }
+
+    static void toggle(Button button, boolean on, int accent) {
+        action(button, on ? ACTIVE_PANEL : BACK, on ? accent : DIM);
+        button.setSelected(on);
+    }
+
+    static void mixerSwitch(Button button, String label, boolean on, int accent) {
+        button.setText(label + (on ? " ON" : " OFF"));
+        toggle(button, on, accent);
+    }
+
     static void tab(Button button, boolean selected, int accent) {
         StateListDrawable states = new StateListDrawable();
         int ink = selected ? accent : LINE;
         int height = pixel(button, selected ? 2 : 1);
-        states.addState(new int[]{android.R.attr.state_pressed}, tabSurface(PANEL, accent, height));
-        states.addState(new int[]{android.R.attr.state_focused}, tabSurface(PANEL, accent, height));
+        states.addState(new int[]{android.R.attr.state_pressed}, tabSurface(ACTIVE_PANEL, ink, height));
+        states.addState(new int[]{android.R.attr.state_focused}, new LayerDrawable(new Drawable[]{
+                tabSurface(BACK, ink, height), menuSurface(button.getContext(), 0x00000000, accent)}));
         states.addState(new int[0], tabSurface(BACK, ink, height));
         button.setBackground(states);
         button.setTextColor(colors(selected ? accent : DIM));
@@ -142,7 +171,7 @@ final class PanelStyle {
                 menuSurface(context, primary ? 0xffbdd190 : ACTIVE_PANEL, ACCENT));
         states.addState(new int[]{android.R.attr.state_focused},
                 menuSurface(context, primary ? ACCENT : ACTIVE_PANEL, ACCENT));
-        states.addState(new int[0], menuSurface(context, primary ? ACCENT : PANEL, primary ? ACCENT : LINE));
+        states.addState(new int[0], new ColorDrawable(primary ? ACCENT : PANEL));
         button.setBackground(states);
         button.setTextColor(colors(primary ? BACK : TEXT));
     }

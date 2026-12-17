@@ -16,9 +16,9 @@
     <div class="page-shell">
       <main class="content" id="content">
         <h1>Material and engines</h1>
-        <p class="lead">Load one WAV or a folder to make a playable field. Every path can read the bank's material with its own engine and parameters.</p>
+        <p class="lead">Build a playable field from a single WAV, a selection of WAVs or a folder. Every path can read the bank's material with its own engine and parameters.</p>
         <h2 id="sources">Prepare material</h2>
-        <p>In <strong>SOUND</strong>, choose <strong>LOAD WAV</strong> or <strong>FOLDER</strong>. SLAB uses embedded WAV cues where available and audio analysis to find and organize fragments. <strong>MATERIAL</strong> or <strong>CELLS</strong> opens the import limits and rest-cell controls. <strong>APPLY &amp; REANALYZE</strong> rebuilds the field from the source files.</p>
+        <p>In <strong>SOUND → LOAD WAVS</strong>, tap one WAV to open it, or touch and hold the first filename until the selection count appears, tap the other WAVs, then tap <strong>Select</strong> at the upper right. Select up to 32 WAVs at once. SLAB sorts the files by name and combines their slices into one field for the selected bank. Use <strong>FOLDER</strong> to import a directory. <strong>PER FILE</strong> and <strong>GROUP TOTAL</strong> set the analysis time for multi-file groups. SLAB uses embedded WAV cues where available and audio analysis to find and organize fragments. <strong>MATERIAL</strong> or <strong>CELLS</strong> opens the import limits and rest-cell controls. <strong>APPLY &amp; REANALYZE</strong> rebuilds the field from the source files.</p>
         <p>Use <strong>MOVE CELLS</strong> to reposition or resize a region. Sorting changes which fragments a recorded path crosses.</p>
         <h2 id="engines">Browse sounds</h2>
         <ol>
@@ -33,13 +33,14 @@
         <tr><td>TIME</td><td>Sample, Grains, Weave, Pulsar</td><td>Read, repeat, or layer sample fragments.</td></tr>
         <tr><td>SPECTRAL</td><td>Spectral, Prism, Morph</td><td>Build sounds from spectral frames, scan or freeze their evolution, or blend with a partner cell.</td></tr>
         </tbody></table>
+        <p>In <strong>Pulsar</strong>, the first half of the <strong>Pulse Rate</strong> slider covers rates up to about 14 Hz. Set it fully left to <strong>Base Rate</strong> to use <strong>Density</strong> as the pulse clock. <strong>Form</strong>, <strong>Size</strong> and <strong>Density</strong> also give low values more room. For an exact rate on Thor, focus Pulse Rate and press <strong>A</strong> to adjust. D-pad left/right changes it by 0.1 Hz and up/down by 1 Hz.</p>
         <h2 id="envelopes">Amp and filter envelopes</h2>
         <p><strong>SOUND → EDIT</strong> opens the sound editor for the selected path. Its tabs run from <strong>AMP ADSR</strong> to <strong>FILTER ADSR</strong> and then to the chosen engine. The two graphs preview the envelope shapes. Engine controls are grouped on numbered pages.</p>
         <p><strong>AMP ADSR</strong> shapes the path's output. Entering playable material starts the attack. Crossing into another playable cell keeps the envelope running. A recorded path set to retrigger starts it again when the path loops. Leaving for a rest or lifting off starts the release.</p>
         <p>At <strong>SUSTAIN 0%</strong>, a short attack and longer decay produces a sound that fades to silence while you hold the gate open. Use <strong>AUDITION</strong> to hear a fresh attack. Choose Sample’s <strong>LOOP</strong> playback or a sustained engine to hear a decay longer than a one-shot fragment. The time sliders give shorter settings more space, and the D-pad changes them in 1 ms or 10 ms steps.</p>
         <p><strong>FILTER ADSR</strong> shapes a stereo low-pass. Set the resting <strong>CUTOFF</strong> and <strong>RESONANCE</strong>, then set a <strong>PEAK CUTOFF</strong> or leave the peak off and use <strong>ENV AMOUNT</strong> to move the cutoff up or down. Filter release is audible while the amp or engine tail is still sounding.</p>
         <h2 id="transitions">Cell transitions</h2>
-        <p>Open the engine tab under <strong>EDIT</strong> and go to <strong>SOURCE</strong> and use <strong>CELL FADE</strong> for the handoff between playable cells. <strong>AUTO</strong> uses the engine's normal behavior. <strong>JOIN</strong> still applies when a path leaves a playable cell for a rest or you lift off.</p>
+        <p>Open the engine tab under <strong>EDIT</strong> and go to <strong>SOURCE</strong> and use <strong>CELL FADE</strong> for the handoff between playable cells. <strong>AUTO</strong> uses the engine's normal behavior. With a timed fade, Pulsar, Grains, Weave, Spectral and Sample in Loop or Ping Pong keep playing the outgoing cell as the next cell comes in. Silent gaps in a pulse pattern stay audible as gaps. Sample in Forward or Reverse lets a one-shot finish naturally. Prism and Morph interpolate the spectrum. <strong>JOIN</strong> still applies when a path leaves a playable cell for a rest or you lift off.</p>
         <h2 id="output">Mix and output</h2>
         <p>Use <strong>MIX</strong>, <strong>EQ</strong>, and <strong>SENDS</strong> to shape the paths in a bank. <strong>FX</strong> holds the bank effects and output controls.</p>
         <nav class="page-nav" aria-label="Chapter navigation"><a class="page-nav-link" href="playing.html"><span>Previous</span>Playing</a><a class="page-nav-link next" href="capture.html"><span>Next</span>Capture</a></nav>

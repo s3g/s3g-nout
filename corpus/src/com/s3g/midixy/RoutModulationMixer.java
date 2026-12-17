@@ -51,12 +51,15 @@ final class RoutModulationMixer {
         }
         for (int bank = 0; bank < banks.length; bank++) {
             GestureEngine engine = banks[bank];
+            boolean synth = engine.synthMode();
+            NoutParameterClip clip = synth && engine.synth.clips.playing ? engine.synth.clips.current() : null;
+            int tick = clip == null || clip.lanes.isEmpty() ? 0 : engine.synth.clipTick(time);
             for (int strip = 0; strip < GestureEngine.LANES; strip++) {
                 Strip cache = strips[bank][strip];
-                boolean synth = engine.synthMode();
+                boolean clipMix = clip != null && clip.hasMix(strip);
                 int first = RoutModulation.target(bank, synth, strip, LEVEL);
-                if (!engine.noteMode() || !frame.active(first)) cache.clear();
-                else if (synth) applySynth(engine.synth, strip, first, cache);
+                if (!engine.noteMode() || (!frame.active(first) && !clipMix)) cache.clear();
+                else if (synth) applySynth(engine.synth, strip, first, cache, tick, clipMix ? clip : null);
                 else applyPercussion(engine.percussion, strip, first, cache);
             }
         }
@@ -65,6 +68,19 @@ final class RoutModulationMixer {
     float effective(int bank, boolean synth, int strip, RoutModulation.Parameter parameter, float base) {
         int target = RoutModulation.target(bank, synth, strip, parameter);
         return frame.mapped(target) ? frame.value(target, base) : Float.NaN;
+    }
+
+    float mixerReadback(int bank, int path, int control) {
+        Strip strip = strips[bank][path];
+        if (strip.clip == null || !strip.clip.lanes.containsKey(NoutParameterClip.mixKey(path, control)))
+            return Float.NaN;
+        switch (control) {
+            case 0: return strip.level;
+            case 1: return (strip.pan + 1) * .5f;
+            case 2: return strip.delay;
+            case 3: return strip.reverb;
+            default: return strip.ensemble;
+        }
     }
 
     RoutModulation.Status cutoffStatus(int bank, int path) {
@@ -98,18 +114,23 @@ final class RoutModulationMixer {
         }
     }
 
-    private void applySynth(RoutSynth synth, int path, int first, Strip cache) {
-        int[] mix = synth.mix[path];
-        float level = frame.value(first, mix[0] * .01f);
-        float pan = 2f * frame.value(first + 1, .5f + .005f * mix[1]) - 1f;
-        float delay = frame.value(first + 2, mix[2] * .01f);
-        float reverb = frame.value(first + 3, mix[3] * .01f);
+    private void applySynth(RoutSynth synth, int path, int first, Strip cache, int tick, NoutParameterClip clip) {
+        float level = frame.value(first, synth.clipMix(path, 0, tick) * .01f);
+        float pan = 2f * frame.value(first + 1, .5f + .005f * synth.clipMix(path, 1, tick)) - 1f;
+        float delay = frame.value(first + 2, synth.clipMix(path, 2, tick) * .01f);
+        float reverb = frame.value(first + 3, synth.clipMix(path, 3, tick) * .01f);
+        float ensemble = synth.clipMix(path, NoutParameterClip.ENSEMBLE, tick) * .01f;
         float cutoff = frame.mapped(first + 4)
                 ? frame.value(first + 4, RoutModulation.cutoffPosition(synth.baseCutoff(path))) : Float.NaN;
-        if (cache.same(synth.routes[path], level, pan, delay, reverb, cutoff)) return;
+        if (cache.same(synth.routes[path], level, pan, delay, reverb, cutoff) && cache.ensemble == ensemble) {
+            cache.clip = clip;
+            return;
+        }
         cache.clear();
-        cache.store(synth.routes[path], synth.mixRoute(path, level, pan, delay, reverb, cutoff),
+        cache.store(synth.routes[path], synth.mixRoute(path, level, pan, delay, reverb, cutoff, ensemble),
                 level, pan, delay, reverb, cutoff);
+        cache.clip = clip;
+        cache.ensemble = ensemble;
     }
 
     private void applyPercussion(RoutPercussion kit, int node, int first, Strip cache) {
@@ -129,7 +150,8 @@ final class RoutModulationMixer {
     private static final class Strip {
         RoutPercussion.Channel channel;
         RoutPercussion.Route base, route;
-        float level, pan, delay, reverb, cutoff;
+        NoutParameterClip clip;
+        float level, pan, delay, reverb, cutoff, ensemble;
 
         boolean same(RoutPercussion.Route base, float level, float pan, float delay, float reverb, float cutoff) {
             return this.base == base && this.level == level && this.pan == pan
@@ -151,6 +173,7 @@ final class RoutModulationMixer {
             if (channel != null) channel.modulation = null;
             channel = null;
             base = route = null;
+            clip = null;
         }
     }
 }

@@ -28,7 +28,7 @@ final class RoutMixerControl extends View {
     private final int max;
     private int value, downValue;
     private float downX, downY, live = Float.NaN;
-    private boolean changing;
+    private boolean changing, automated;
 
     RoutMixerControl(Context context, String label, String description, boolean fader, boolean bipolar,
                      int max, int value, int defaultValue, IntFunction<String> format, Runnable begin, IntConsumer change) {
@@ -55,11 +55,11 @@ final class RoutMixerControl extends View {
     private float railBottom() { return Math.max(railTop() + 1, getHeight() - dp(32)); }
 
     @Override protected void onDraw(Canvas canvas) {
-        float center = getWidth() * .5f, fraction = value / (float) max;
+        float center = getWidth() * .5f, fraction = displayValue() / (float) max;
         paint.setColor(PanelStyle.DIM);
         paint.setTextSize(dp(11));
         canvas.drawText(label, center, dp(15), paint);
-        boolean modulated = !Float.isNaN(live);
+        boolean modulated = !Float.isNaN(live) && (!automated || !isPressed() && !changing);
         paint.setColor(modulated ? PanelStyle.MODULATION : PanelStyle.TEXT);
         canvas.drawText(format.apply(modulated ? Math.round(live * max) : value),
                 center, getHeight() - dp(8), paint);
@@ -79,7 +79,7 @@ final class RoutMixerControl extends View {
             canvas.drawRect(center - dp(2), y, center + dp(2), bottom, paint);
             paint.setColor(isPressed() || isFocused() ? PanelStyle.ACCENT : PanelStyle.TEXT);
             canvas.drawRect(center - dp(12), y - dp(4), center + dp(12), y + dp(4), paint);
-            if (modulated) {
+            if (modulated && !automated) {
                 float mark = bottom - (bottom - top) * live;
                 paint.setColor(PanelStyle.MODULATION);
                 canvas.drawRect(center + dp(15), mark - dp(2), center + dp(26), mark + dp(2), paint);
@@ -105,7 +105,7 @@ final class RoutMixerControl extends View {
             paint.setStrokeWidth(dp(2));
             canvas.drawLine(center + dx * radius * .32f, y + dy * radius * .32f,
                     center + dx * radius * .68f, y + dy * radius * .68f, paint);
-            if (modulated) {
+            if (modulated && !automated) {
                 paint.setColor(PanelStyle.MODULATION);
                 canvas.drawArc(dial, ARC_START + live * ARC_SWEEP - 4f, 8f, false, paint);
             }
@@ -114,9 +114,14 @@ final class RoutMixerControl extends View {
 
     float basePosition() { return value / (float) max; }
 
-    void showModulation(float fraction) {
-        if (Float.compare(live, fraction) == 0) return;
+    private int displayValue() {
+        return automated && !changing && !isPressed() && !Float.isNaN(live) ? Math.round(live * max) : value;
+    }
+
+    void showModulation(float fraction, boolean automation) {
+        if (Float.compare(live, fraction) == 0 && automated == automation) return;
         live = fraction;
+        automated = automation;
         invalidate();
     }
 
@@ -124,10 +129,10 @@ final class RoutMixerControl extends View {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 getParent().requestDisallowInterceptTouchEvent(true);
+                downValue = displayValue();
                 setPressed(true);
                 downX = event.getX();
                 downY = event.getY();
-                downValue = value;
                 changing = false;
                 if (fader) setUserValue(faderValue(downY));
                 return true;
@@ -172,10 +177,10 @@ final class RoutMixerControl extends View {
     }
 
     void adjustFromController(int change) {
-        setUserValue(value + change);
+        setUserValue(displayValue() + change);
     }
 
-    void finishControllerAdjustment() { changing = false; }
+    void finishControllerAdjustment() { changing = false; invalidate(); }
 
     private boolean adjust(int next) {
         changing = false;
@@ -186,8 +191,8 @@ final class RoutMixerControl extends View {
     }
 
     @Override public boolean onKeyDown(int code, KeyEvent event) {
-        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_PLUS) return adjust(value + 1);
-        if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_MINUS) return adjust(value - 1);
+        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_PLUS) return adjust(displayValue() + 1);
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_MINUS) return adjust(displayValue() - 1);
         return super.onKeyDown(code, event);
     }
 
@@ -195,8 +200,8 @@ final class RoutMixerControl extends View {
         super.onInitializeAccessibilityNodeInfo(info);
         info.setClassName(android.widget.SeekBar.class.getName());
         info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
-                AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, max, value));
-        info.setText(format.apply(value));
+                AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, max, displayValue()));
+        info.setText(format.apply(displayValue()));
         info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
         info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
         info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
@@ -206,8 +211,8 @@ final class RoutMixerControl extends View {
         if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId() && args != null) {
             return adjust(Math.round(args.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE)));
         }
-        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) return adjust(value + Math.max(1, max / 20));
-        if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) return adjust(value - Math.max(1, max / 20));
+        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) return adjust(displayValue() + Math.max(1, max / 20));
+        if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) return adjust(displayValue() - Math.max(1, max / 20));
         return super.performAccessibilityAction(action, args);
     }
 }

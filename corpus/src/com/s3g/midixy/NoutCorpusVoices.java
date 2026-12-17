@@ -52,25 +52,28 @@ final class NoutCorpusVoices {
         }
     }
 
-    private static final class Head {
+    /** One cell's event clock, fragment sequence and currently sounding windows. */
+    private static final class Stream {
         final Reader[] voices = new Reader[24];
-        final float[] sends = new float[4];
-        final NoutSpectral spectral = new NoutSpectral();
-        final RoutMixerEq.Filter eq;
-        final NoutEnvelope envelope;
-        Target current, releaseSource;
         int random, eventRandom, fragment = -1, prior = -1, clock, events, active;
-        int appliedSeed, anchor, fadeIn, fadeInLength, sourceArticulation;
-        double sourcePhase;
-        float left, right, filterL, filterR, coefficient = 1;
-        boolean running;
-        double pitchRatio;
+        int appliedSeed, anchor, fadeIn, fadeInLength;
+        double sourcePhase, pitchRatio;
+        float left, right;
 
-        Head(int index, int rate, RoutMixerEq.Table table) {
-            envelope = new NoutEnvelope(rate);
+        Stream(int index) {
             random = (index + 1) * 8191;
             for (int i = 0; i < voices.length; i++) voices[i] = new Reader();
-            eq = new RoutMixerEq.Filter(table);
+        }
+
+        void restart(Target target) {
+            clock = events = appliedSeed = 0;
+            fragment = prior = -1;
+            sourcePhase = target.patch.value(SCAN_RATE) < 0 ? .999f : 0;
+        }
+
+        void clear() {
+            while (active > 0) voices[--active].corpus = null;
+            fadeIn = 0;
         }
 
         int random(int bound) {
@@ -85,6 +88,42 @@ final class NoutCorpusVoices {
         float bipolar() { return random(2001) * .001f - 1; }
 
         float incomingGain() { return fadeIn == 0 ? 1 : 1 - (float) fadeIn / fadeInLength; }
+    }
+
+    private static final class Head {
+        final float[] sends = new float[4];
+        final NoutSpectral spectral = new NoutSpectral();
+        final RoutMixerEq.Filter eq;
+        final NoutEnvelope envelope;
+        Target current, releaseSource, leadTarget, tailTarget;
+        Stream lead, tail;
+        int sourceArticulation, remaining, rampFrames;
+        float rampStart, left, right, filterL, filterR, coefficient = 1;
+        boolean running, queued;
+
+        Head(int index, int rate, RoutMixerEq.Table table) {
+            envelope = new NoutEnvelope(rate);
+            eq = new RoutMixerEq.Filter(table);
+            lead = new Stream(index);
+            tail = new Stream(index);
+        }
+
+        float tailGain() { return rampStart * remaining / rampFrames; }
+
+        void ramp(float from, int frames) {
+            rampStart = from;
+            remaining = rampFrames = Math.max(1, frames);
+        }
+
+        void finishWithin(int frames) {
+            if (tailTarget != null && remaining > frames) ramp(tailGain(), frames);
+        }
+
+        void swapStreams() {
+            Stream swap = lead;
+            lead = tail;
+            tail = swap;
+        }
     }
 
     private final int rate;
@@ -117,18 +156,19 @@ final class NoutCorpusVoices {
         for (int i = 0; i < heads.length; i++) {
             Head head = heads[i];
             Target previous = head.current, next = targets.get(i);
-            if (previous != next) {
+            boolean resumeQueued = head.queued && head.tailTarget == null;
+            if (previous != next || resumeQueued) {
                 boolean newGate = next != null && (previous == null || next.corpus != previous.corpus
                         || next.articulation != previous.articulation
                         || next.pathArticulation != previous.pathArticulation && NoutEnvelope.shapesPath(next.patch));
-                boolean newCell = next != null && (newGate || next.cell != previous.cell
+                boolean newCell = next != null && (resumeQueued || newGate || next.cell != previous.cell
                         || next.patch.engine != previous.patch.engine
                         || next.patch.engine == Engine.SAMPLE && next.patch.values[PLAY] != previous.patch.values[PLAY]);
                 head.current = next;
-                Target tail = head.releaseSource;
                 if (next == null) {
                     head.envelope.release();
-                    head.releaseSource = head.envelope.releasingSource() ? previous : null;
+                    head.releaseSource = head.envelope.releasingSource() ? head.leadTarget : null;
+                    head.queued = false;
                 } else {
                     head.releaseSource = null;
                     head.envelope.prepare(next.patch);
@@ -138,14 +178,25 @@ final class NoutCorpusVoices {
                     }
                 }
                 if (head.releaseSource == null && (newCell || next == null)) {
-                    if (newCell) {
-                        head.clock = head.events = head.appliedSeed = 0;
-                        head.fragment = head.prior = -1;
-                        head.sourcePhase = next.patch.value(SCAN_RATE) < 0 ? .999f : 0;
+                    Target sounding = head.leadTarget;
+                    if (previous != null && streamsCross(sounding, next)) {
+                        crossStreams(head, next);
+                    } else if (head.queued && next != null && sounding != null && !newGate
+                            && next.cell == sounding.cell && next.corpus == sounding.corpus
+                            && next.patch.engine == sounding.patch.engine) {
+                        head.leadTarget = next;
+                        head.queued = false;
+                    } else {
+                        head.queued = false;
+                        head.finishWithin(samples(6));
+                        if (newCell) head.lead.restart(next);
+                        if (next != null && (previous == null || next.corpus != previous.corpus
+                                || next.patch.engine != previous.patch.engine)) head.lead.pitchRatio = next.patch.ratio;
+                        changeCell(head.lead, sounding, next);
+                        head.leadTarget = next;
                     }
-                    if (next != null && (previous == null || next.corpus != previous.corpus
-                            || next.patch.engine != previous.patch.engine)) head.pitchRatio = next.patch.ratio;
-                    changeCell(head, previous == null ? tail : previous, next);
+                } else if (next != null && !head.queued) {
+                    head.leadTarget = next;
                 }
                 if (next != null) {
                     head.eq.prepare(next.route.eq);
@@ -160,7 +211,37 @@ final class NoutCorpusVoices {
         return wet;
     }
 
-    private void changeCell(Head head, Target previous, Target next) {
+    private static boolean streamsCross(Target from, Target to) {
+        if (from == null || to == null || from.corpus != to.corpus || from.cell == to.cell
+                || from.patch.engine != to.patch.engine || to.patch.value(CELL_FADE) <= 0) return false;
+        Engine engine = to.patch.engine;
+        return engine.overlap() || engine == Engine.SAMPLE && to.patch.values[PLAY] >= 2
+                && from.patch.values[PLAY] == to.patch.values[PLAY];
+    }
+
+    private void crossStreams(Head head, Target next) {
+        int frames = Math.max(1, samples(next.patch.value(CELL_FADE)));
+        if (head.tailTarget != null && (head.tailTarget.cell != next.cell
+                || head.tailTarget.corpus != next.corpus || head.tailTarget.patch.engine != next.patch.engine)) {
+            // Three cells in quick succession: finish the current handoff smoothly, then serve the latest.
+            head.queued = true;
+            head.finishWithin(samples(6));
+            return;
+        }
+        boolean reversing = head.tailTarget != null;
+        float outgoingGain = reversing ? 1 - head.tailGain() : 1;
+        head.swapStreams();
+        head.tailTarget = head.leadTarget;
+        head.leadTarget = next;
+        if (!reversing) {
+            head.lead.restart(next);
+            head.lead.pitchRatio = next.patch.ratio;
+        }
+        head.ramp(outgoingGain, Math.round(outgoingGain * frames));
+        head.queued = false;
+    }
+
+    private void changeCell(Stream head, Target previous, Target next) {
         float incoming = head.incomingGain();
         if (previous == null || head.active == 0) {
             head.fadeIn = 0;
@@ -203,89 +284,46 @@ final class NoutCorpusVoices {
             }
             float peak = 0;
             Target live = head.current;
-            Target target = live == null ? head.releaseSource : live;
+            Target target = head.leadTarget;
             RoutPercussion.Route route = live == null ? null : live.route;
             int bank = i == PREVIEW ? -1 : i / GestureEngine.LANES;
             RoutSynthBankFx bankFx = bank < 0 ? null : bankEffects[bank];
             boolean nativeOutput = head.spectral.render(target, end - start, rate, head.sourceArticulation);
             boolean launchReaders = target != null && !target.patch.engine.resynthesis();
             boolean glide = launchReaders && target.patch.glidePitch;
-            double ratioStep = glide ? (target.patch.ratio - head.pitchRatio) / (end - start) : 0;
-            if (target != null && !glide) head.pitchRatio = target.patch.ratio;
+            double ratioStep = glide ? (target.patch.ratio - head.lead.pitchRatio) / (end - start) : 0;
+            if (target != null && !glide) head.lead.pitchRatio = target.patch.ratio;
             for (int frame = start; frame < end; frame++) {
-                head.pitchRatio += ratioStep;
-                if (launchReaders && (live != null || head.releaseSource != null)
-                        && head.clock != Integer.MAX_VALUE && head.clock-- <= 0) launch(head, target);
-                float incoming = head.incomingGain();
-                if (head.fadeIn > 0) head.fadeIn--;
-                int local = 2 * (frame - start);
-                float l = nativeOutput ? head.spectral.output[local] : 0;
-                float r = nativeOutput ? head.spectral.output[local + 1] : 0;
-                for (int iVoice = 0; iVoice < head.active;) {
-                    Reader voice = head.voices[iVoice];
-                    NoutCorpus corpus = voice.corpus;
-                    int offset = (int) voice.position;
-                    int at = (voice.base + offset) * 2;
-                    int after = offset + 1 < voice.length ? at + 2 : voice.wrap ? voice.base * 2 : at;
-                    short[] pcm = voice.spectral ? corpus.spectra : corpus.pcm;
-                    float fraction = (float) (voice.position - offset);
-                    float envelope = Math.min(1, Math.min((float) voice.age / voice.attack,
-                            (float) (voice.duration - voice.age) / voice.release));
-                    float boundary = 1;
-                    if (glide && voice.fade == 0 && corpus == target.corpus && voice.engine == target.patch.engine) {
-                        voice.step = voice.pitchScale * head.pitchRatio;
-                        if (!voice.wrap) {
-                            double remaining = voice.step > 0 ? voice.length - voice.position : voice.position + 1;
-                            boundary = Math.min(1, (float) (remaining / (voice.release * Math.abs(voice.step))));
-                        }
+                head.lead.pitchRatio += ratioStep;
+                renderStream(head.lead, target, launchReaders && (live != null || head.releaseSource != null),
+                        glide, head.lead.voices.length - head.tail.active);
+                float l = head.lead.left, r = head.lead.right;
+                if (head.tailTarget != null) {
+                    int tailLimit = Math.min(head.tail.voices.length / 2, head.tail.voices.length - head.lead.active);
+                    renderStream(head.tail, head.tailTarget, live != null || head.releaseSource != null, false, tailLimit);
+                    float blend = head.tailGain();
+                    l += (head.tail.left - l) * blend;
+                    r += (head.tail.right - r) * blend;
+                    if (--head.remaining == 0) {
+                        head.tail.clear();
+                        head.tailTarget = null;
                     }
-                    if (voice.window == 0) envelope *= envelope;
-                    else if (voice.window > 0 && voice.window != 7) {
-                        float phase = (float) voice.age / voice.duration;
-                        float shaped = phase < voice.skew ? .5f * phase / voice.skew
-                                : .5f + .5f * (phase - voice.skew) / (1 - voice.skew);
-                        envelope = WINDOWS[voice.window][Math.min(WINDOW_STEPS, (int) (shaped * WINDOW_STEPS))];
-                    }
-                    float crossingGain = voice.fade > 0 ? voice.fadeLevel * voice.fade / voice.fadeLength : incoming;
-                    float gain = Math.min(envelope, boundary) * voice.level * crossingGain;
-                    float a = pcm[at] + fraction * (pcm[after] - pcm[at]);
-                    float b = pcm[at + 1] + fraction * (pcm[after + 1] - pcm[at + 1]);
-                    int seam = voice.wrapFade;
-                    if (seam > 0) {
-                        double distance = voice.step > 0 ? voice.length - voice.position : voice.position + 1;
-                        if (distance < seam) {
-                            float blend = 1 - (float) distance / seam;
-                            int next = voice.step > 0 ? (int) (seam - distance)
-                                    : voice.length - 1 - (int) (seam - distance);
-                            int across = (voice.base + next) * 2;
-                            a += (pcm[across] - a) * blend;
-                            b += (pcm[across + 1] - b) * blend;
-                        }
-                    }
-                    l += gain * voice.panL * a;
-                    r += gain * voice.panR * b;
-                    voice.position += voice.step;
-                    if (voice.wrap) {
-                        if (voice.position >= voice.length) voice.position -= voice.length - seam;
-                        if (voice.position < 0) voice.position += voice.length - seam;
-                        if (voice.position < 0 || voice.position >= voice.length)
-                            voice.position -= Math.floor(voice.position / voice.length) * voice.length;
-                    }
-                    if (++voice.age >= voice.duration || voice.position < 0 || voice.position >= voice.length
-                            || voice.fade > 0 && --voice.fade == 0) {
-                        voice.corpus = null;
-                        head.voices[iVoice] = head.voices[--head.active];
-                        head.voices[head.active] = voice;
-                    } else iVoice++;
                 }
-                if (head.current == null && head.releaseSource == null && head.active == 0 && !nativeOutput) {
+                if (nativeOutput) {
+                    int local = 2 * (frame - start);
+                    l += head.spectral.output[local];
+                    r += head.spectral.output[local + 1];
+                }
+                if (head.current == null && head.releaseSource == null && head.lead.active == 0 && head.tailTarget == null && !nativeOutput) {
                     head.running = false;
                     head.filterL = head.filterR = 0;
                     break;
                 }
                 head.envelope.apply(l, r);
                 if (head.releaseSource != null && !head.envelope.releasingSource()) {
-                    changeCell(head, head.releaseSource, null);
+                    changeCell(head.lead, head.releaseSource, null);
+                    head.finishWithin(samples(6));
+                    head.leadTarget = null;
                     head.releaseSource = null;
                 }
                 head.filterL += head.coefficient * (head.envelope.left - head.filterL);
@@ -327,13 +365,80 @@ final class NoutCorpusVoices {
         }
     }
 
+    private void renderStream(Stream head, Target target, boolean schedule, boolean glide, int limit) {
+        if (schedule && head.clock != Integer.MAX_VALUE && head.clock-- <= 0) launch(head, target, limit);
+        float incoming = head.incomingGain();
+        if (head.fadeIn > 0) head.fadeIn--;
+        float l = 0;
+        float r = 0;
+        for (int iVoice = 0; iVoice < head.active;) {
+            Reader voice = head.voices[iVoice];
+            NoutCorpus corpus = voice.corpus;
+            int offset = (int) voice.position;
+            int at = (voice.base + offset) * 2;
+            int after = offset + 1 < voice.length ? at + 2 : voice.wrap ? voice.base * 2 : at;
+            short[] pcm = voice.spectral ? corpus.spectra : corpus.pcm;
+            float fraction = (float) (voice.position - offset);
+            float envelope = Math.min(1, Math.min((float) voice.age / voice.attack,
+                    (float) (voice.duration - voice.age) / voice.release));
+            float boundary = 1;
+            if (glide && voice.fade == 0 && corpus == target.corpus && voice.engine == target.patch.engine) {
+                voice.step = voice.pitchScale * head.pitchRatio;
+                if (!voice.wrap) {
+                    double remaining = voice.step > 0 ? voice.length - voice.position : voice.position + 1;
+                    boundary = Math.min(1, (float) (remaining / (voice.release * Math.abs(voice.step))));
+                }
+            }
+            if (voice.window == 0) envelope *= envelope;
+            else if (voice.window > 0 && voice.window != 7) {
+                float phase = (float) voice.age / voice.duration;
+                float shaped = phase < voice.skew ? .5f * phase / voice.skew
+                        : .5f + .5f * (phase - voice.skew) / (1 - voice.skew);
+                envelope = WINDOWS[voice.window][Math.min(WINDOW_STEPS, (int) (shaped * WINDOW_STEPS))];
+            }
+            float crossingGain = voice.fade > 0 ? voice.fadeLevel * voice.fade / voice.fadeLength : incoming;
+            float gain = Math.min(envelope, boundary) * voice.level * crossingGain;
+            float a = pcm[at] + fraction * (pcm[after] - pcm[at]);
+            float b = pcm[at + 1] + fraction * (pcm[after + 1] - pcm[at + 1]);
+            int seam = voice.wrapFade;
+            if (seam > 0) {
+                double distance = voice.step > 0 ? voice.length - voice.position : voice.position + 1;
+                if (distance < seam) {
+                    float blend = 1 - (float) distance / seam;
+                    int next = voice.step > 0 ? (int) (seam - distance)
+                            : voice.length - 1 - (int) (seam - distance);
+                    int across = (voice.base + next) * 2;
+                    a += (pcm[across] - a) * blend;
+                    b += (pcm[across + 1] - b) * blend;
+                }
+            }
+            l += gain * voice.panL * a;
+            r += gain * voice.panR * b;
+            voice.position += voice.step;
+            if (voice.wrap) {
+                if (voice.position >= voice.length) voice.position -= voice.length - seam;
+                if (voice.position < 0) voice.position += voice.length - seam;
+                if (voice.position < 0 || voice.position >= voice.length)
+                    voice.position -= Math.floor(voice.position / voice.length) * voice.length;
+            }
+            if (++voice.age >= voice.duration || voice.position < 0 || voice.position >= voice.length
+                    || voice.fade > 0 && --voice.fade == 0) {
+                voice.corpus = null;
+                head.voices[iVoice] = head.voices[--head.active];
+                head.voices[head.active] = voice;
+            } else iVoice++;
+        }
+        head.left = l;
+        head.right = r;
+    }
+
     void mixEnsemble(float[] stereo, int start, int end, RoutDrumSynth.BankPeaks meters) {
         for (int bank = 0; bank < bankEffects.length; bank++) {
             bankEffects[bank].mixEnsemble(stereo, start, end, meters, bank);
         }
     }
 
-    private void launch(Head head, Target target) {
+    private void launch(Stream head, Target target, int limit) {
         NoutSamplePatch patch = target.patch;
         NoutCorpus corpus = target.corpus;
         Engine engine = patch.engine;
@@ -431,7 +536,7 @@ final class NoutCorpusVoices {
         if (engine.overlap()) head.clock = distance - 1;
         else if (play >= 2) head.clock = Math.max(2, duration - Math.min(duration / 3, join)) - 1;
         else head.clock = Integer.MAX_VALUE;
-        if (skip || head.active == head.voices.length || duration < 3) return;
+        if (skip || head.active >= limit || duration < 3) return;
         if (head.active >= quality) {
             int sounding = 0;
             for (int voice = 0; voice < head.active; voice++) {
@@ -483,7 +588,7 @@ final class NoutCorpusVoices {
                 * Math.min(.98f, (spread / 100) * (spread / 100) + target.pressure * spread / 230));
     }
 
-    private static int pickRank(Head head, Target target, int choices, int variation, int event) {
+    private static int pickRank(Stream head, Target target, int choices, int variation, int event) {
         if (variation == 0 || choices == 1) return 0;
         if (variation == 1) return event % choices;
         if (variation == 4) return Math.min(choices - 1, target.velocity * choices / 128);
@@ -498,7 +603,7 @@ final class NoutCorpusVoices {
         return 0;
     }
 
-    private int origin(Head head, NoutSamplePatch patch, int available, int event, int distance, int sourceLength) {
+    private int origin(Stream head, NoutSamplePatch patch, int available, int event, int distance, int sourceLength) {
         int mode = patch.values[ORIGIN];
         double phase = head.sourcePhase;
         if (patch.engine == Engine.WEAVE) {
@@ -528,7 +633,7 @@ final class NoutCorpusVoices {
 
     private int samples(float millis) { return Math.round(rate * millis / 1000); }
 
-    private static int varyCount(Head head, int count, float variation) {
+    private static int varyCount(Stream head, int count, float variation) {
         return variation == 0 ? count : Math.max(3, Math.round(count * (1 + head.bipolar() * variation)));
     }
 

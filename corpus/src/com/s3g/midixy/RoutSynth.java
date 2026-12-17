@@ -76,7 +76,7 @@ final class RoutSynth {
     int materialSort;
     NoutAnalysis analysis = NoutAnalysis.DEFAULT;
     NoutCorpus corpus;
-    NoutParameterClip clip = new NoutParameterClip();
+    final NoutClipBank clips = new NoutClipBank();
     long clipStart;
     private long clipPause = -1;
 
@@ -91,6 +91,24 @@ final class RoutSynth {
         clipPause = -1;
         clipStart = time;
     }
+    boolean clipPaused() { return clipPause >= 0; }
+
+    int clipTick(long now) {
+        return clips.current().tick(Math.max(0, (clipPause >= 0 ? clipPause : now) - clipStart));
+    }
+
+    void selectClip(int slot, long now) {
+        if (clips.selected == slot) return;
+        clips.selected = slot;
+        clipStart = now;
+        if (clipPause >= 0) clipPause = now;
+    }
+
+    float clipMix(int path, int control, int tick) {
+        int base = control == NoutParameterClip.ENSEMBLE ? ensembleSends[path] : mix[path][control];
+        return clips.playing ? clips.current().target(NoutParameterClip.mixKey(path, control), tick, base) : base;
+    }
+
     final NoutSamplePatch[][] samplePatches = new NoutSamplePatch[2][GestureEngine.LANES];
     private final NoutSamplePatch[] automated = new NoutSamplePatch[GestureEngine.LANES];
     private final NoutParameterClip[] activeClips = new NoutParameterClip[GestureEngine.LANES];
@@ -122,12 +140,13 @@ final class RoutSynth {
 
     NoutSamplePatch playingPatch(int path, long now, boolean monitoring) {
         NoutSamplePatch patch = samplePatch(path);
-        if (!clip.playsPath(path)) {
+        NoutParameterClip clip = clips.current();
+        if (!clips.playing || !clip.playsPath(path)) {
             activeClips[path] = null;
             return patch;
         }
         if (clipPause >= 0) now = clipPause;
-        int tick = clip.tick(now - clipStart);
+        int tick = clipTick(now);
         NoutSamplePatch previous = automated[path];
         boolean fresh = activeClips[path] != clip || automationStart[path] != clipStart
                 || previous == null || previous.engine != patch.engine || now < automationTime[path];
@@ -153,13 +172,13 @@ final class RoutSynth {
 
     float effectiveClipValue(int path, int parameter, float fallback) {
         NoutSamplePatch patch = automated[path];
-        return activeClips[path] == clip && patch != null ? patch.value(parameter) : fallback;
+        return clips.playing && activeClips[path] == clips.current() && patch != null ? patch.value(parameter) : fallback;
     }
 
     private boolean sameMaterial(RoutSynth other) {
         if (!drift.same(other.drift) || spectralMode != other.spectralMode || migratedSpectralPaths != other.migratedSpectralPaths
                 || !analysis.same(other.analysis) || materialSort != other.materialSort || !materialId.equals(other.materialId)
-                || !materialName.equals(other.materialName) || !clip.same(other.clip)) return false;
+                || !materialName.equals(other.materialName) || !clips.same(other.clips)) return false;
         for (int mode = 0; mode < samplePatches.length; mode++) {
             for (int lane = 0; lane < GestureEngine.LANES; lane++) {
                 if (!samplePatches[mode][lane].same(other.samplePatches[mode][lane])) return false;
@@ -212,7 +231,7 @@ final class RoutSynth {
         materialSort = source.materialSort;
         analysis = source.analysis;
         corpus = source.corpus;
-        clip = source.clip.copy();
+        clips.copyFrom(source.clips);
         for (int mode = 0; mode < samplePatches.length; mode++) {
             System.arraycopy(source.samplePatches[mode], 0, samplePatches[mode], 0, GestureEngine.LANES);
         }
@@ -281,13 +300,13 @@ final class RoutSynth {
     private void updateMix(int path) {
         int[] strip = mix[path];
         routes[path] = mixRoute(path, strip[Mix.LEVEL.ordinal()] * .01f, strip[Mix.PAN.ordinal()] * .01f,
-                strip[Mix.DELAY.ordinal()] * .01f, strip[Mix.REVERB.ordinal()] * .01f, Float.NaN);
+                strip[Mix.DELAY.ordinal()] * .01f, strip[Mix.REVERB.ordinal()] * .01f, Float.NaN, ensembleSends[path] * .01f);
     }
 
-    RoutPercussion.Route mixRoute(int path, float level, float pan, float delay, float reverb, float cutoff) {
+    RoutPercussion.Route mixRoute(int path, float level, float pan, float delay, float reverb, float cutoff, float ensemble) {
         level = !bankMuted && audible(path) ? level * bankLevel * .01f : 0f;
         return new RoutPercussion.Route(level * (float) Math.sqrt(.5f - .5f * pan),
-                level * (float) Math.sqrt(.5f + .5f * pan), 0, 0, delay, reverb, equalizers[path], cutoff, .01f * ensembleSends[path]);
+                level * (float) Math.sqrt(.5f + .5f * pan), 0, 0, delay, reverb, equalizers[path], cutoff, ensemble);
     }
 
     int baseCutoff(int path) {

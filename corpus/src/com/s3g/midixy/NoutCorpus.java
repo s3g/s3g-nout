@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -25,11 +26,12 @@ import java.util.UUID;
 final class NoutCorpus {
     static final int ZONES = 128, RATE = 48_000, SPECTRAL_FRAMES = 512;
     static final String[] SORT = {"TIMBRE", "LEVEL", "LENGTH", "SOURCE"};
+    private static final int MAX_FILES = 32;
     static final long SOURCE_BYTES = 52_000_000;
 
     static { System.loadLibrary("nout_material"); }
     private static native Object[] analyse(String[] files, int sort, int cells, int single,
-                                           int perFile, int total, int rests, boolean legacy) throws IOException;
+                                           int perFile, int total, int rests, boolean legacy, boolean requireAll) throws IOException;
 
     final short[] pcm, spectra;
     final java.nio.ByteBuffer frames;
@@ -98,11 +100,15 @@ final class NoutCorpus {
         Document(Uri uri, String name) { this.uri = uri; this.name = name; }
     }
 
-    static Source importSource(ContentResolver resolver, Uri uri, boolean folder, File library, int sort, NoutAnalysis settings)
+    static Source importSource(ContentResolver resolver, List<Uri> selection, boolean folder, File library,
+                               int sort, NoutAnalysis settings)
             throws IOException {
+        if (selection.isEmpty() || selection.size() > MAX_FILES)
+            throw new IOException("Select between 1 and " + MAX_FILES + " WAVs");
         ArrayList<Document> documents = new ArrayList<>();
-        String name;
+        String name = null;
         if (folder) {
+            Uri uri = selection.get(0);
             String id = DocumentsContract.getTreeDocumentId(uri);
             Uri root = DocumentsContract.buildDocumentUriUsingTree(uri, id);
             name = name(resolver, root, "Sample folder");
@@ -120,12 +126,13 @@ final class NoutCorpus {
                     }
                 }
             }
-            documents.sort(Comparator.comparing((Document file) -> file.name).thenComparing(file -> file.uri.toString()));
         } else {
-            name = name(resolver, uri, "Sample");
-            documents.add(new Document(uri, name));
+            for (Uri uri : selection) documents.add(new Document(uri, name(resolver, uri, "Sample")));
         }
         if (documents.isEmpty()) throw new IOException("Choose a folder containing WAV files");
+        documents.sort(Comparator.comparing((Document file) -> file.name).thenComparing(file -> file.uri.toString()));
+        if (!folder) name = documents.size() == 1 ? documents.get(0).name
+                : documents.size() + " WAVs · " + documents.get(0).name;
         String id = UUID.randomUUID().toString();
         File target = new File(library, id);
         if (!target.mkdirs()) throw new IOException("Could not create corpus folder");
@@ -133,17 +140,17 @@ final class NoutCorpus {
         try {
             int copied = 0;
             for (Document file : documents) {
-                if (copied == 32) break;
+                if (copied == MAX_FILES) break;
                 File copy = new File(target, String.format(Locale.ROOT, "%02d.wav", copied));
                 try {
                     copy(resolver, file.uri, copy);
                     copied++;
                 } catch (IOException error) {
-                    if (!folder) throw error;
+                    if (!folder) throw new IOException(file.name + ": " + error.getMessage(), error);
                     Files.deleteIfExists(copy.toPath());
                 }
             }
-            NoutCorpus corpus = read(library, id, sort, settings);
+            NoutCorpus corpus = read(library, id, sort, settings, !folder && selection.size() > 1);
             committed = true;
             return new Source(id, name, corpus);
         } finally {
@@ -156,6 +163,11 @@ final class NoutCorpus {
     }
 
     static NoutCorpus read(File library, String id, int sort, NoutAnalysis settings) throws IOException {
+        return read(library, id, sort, settings, false);
+    }
+
+    private static NoutCorpus read(File library, String id, int sort, NoutAnalysis settings, boolean requireAll)
+            throws IOException {
         if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid material ID");
         File directory = new File(library, id);
         File[] files = directory.listFiles((dir, name) -> name.matches("[0-9]{2}\\.wav"));
@@ -167,7 +179,7 @@ final class NoutCorpus {
         File cached = new File(directory, "analysis-v1.bin");
         NoutCorpus reused = readCache(cached, key, settings);
         if (reused != null) return reused;
-        Object[] pack = analyse(paths, sort, settings.cells, settings.single, settings.perFile, settings.total, settings.rests, settings.legacy);
+        Object[] pack = analyse(paths, sort, settings.cells, settings.single, settings.perFile, settings.total, settings.rests, settings.legacy, requireAll);
         if (pack == null) throw new IOException("No audible slices found in supported WAV files");
         NoutCorpus corpus = new NoutCorpus(pack, settings);
         corpus.writeCache(cached, key);

@@ -1,5 +1,7 @@
 # Developing s3g SLAB
 
+For shared Thor controls, layout measurements and on-device comparison checks, see the [Thor GUI style guide](https://github.com/s3g/s3g-rout/blob/main/THOR_GUI_STYLE.md).
+
 ## Build Corpus for the AYN Thor
 
 Use Bash, Zsh, JDK 17, Android SDK Platform 34, Build Tools 34.0.0, NDK

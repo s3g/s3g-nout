@@ -16,21 +16,22 @@
     <div class="page-shell">
       <main class="content" id="content">
         <h1>Clips, scenes and projects</h1>
-        <p class="lead">A path records where you play. A Control Clip records changes to engine parameters and the amp and filter envelopes. Save a scene to recall both during a set.</p>
+        <p class="lead">A path records where you play. Each TIME or SPECTRAL bank has four Control Clips for engine, envelope, mixer and send movements. Save a scene to recall both during a set.</p>
         <h2 id="control-clips">Record parameter movement</h2>
         <ol>
-          <li>Open <strong>CLIP</strong> from Sound or <strong>CONTROL CLIP</strong> beside Back in an engine editor.</li>
-          <li>Set <strong>LENGTH</strong> and <strong>SLEW</strong>, then tap <strong>RECORD</strong>. Move controls in the editor.</li>
-          <li>Use <strong>BACK TO CLIP</strong> to inspect the curves while recording and <strong>EDIT CONTROLS</strong> to return to the path. <strong>STOP REC</strong> finishes the take.</li>
+          <li>Open <strong>SCENES → CLIPS</strong> or <strong>SOUND → CLIPS</strong>. To record from an engine editor, Mix or Sends, use <strong>CONTROL CLIP</strong> beside Back.</li>
+          <li>Choose <strong>CLIP 1–4</strong>. A dot marks a slot that contains automation. Set <strong>LENGTH</strong> and <strong>SLEW</strong>, then tap <strong>RECORD</strong>. Move engine or envelope controls, or a path’s Level, Pan, Delay, Reverb or Ensemble send.</li>
+          <li>Use <strong>BACK TO CLIP</strong> to inspect the curves while recording and <strong>EDIT CONTROLS</strong> to return to the controls you were editing. <strong>STOP REC</strong> finishes the take.</li>
           <li>Use <strong>PLAY ON / OFF</strong> to enable or mute the clip. <strong>REWIND</strong> starts its playhead from zero while the paths continue.</li>
         </ol>
-        <p>The first change to a parameter in a take replaces that parameter's previous recording. The editor shows the base value and the clip's live value separately. Double-tap a numeric control label in the editor to restore its default. <strong>SLEW</strong> smooths continuous changes during playback.</p>
+        <p>One clip plays per bank. Selecting another slot ends the current take and starts the selected clip from the beginning if playback is on. Each slot has its own length and slew. An empty slot uses the bank’s current settings. <strong>CLEAR</strong> asks before erasing the selected slot.</p>
+        <p>The first change to a parameter in a take replaces that parameter's previous recording. The editor shows the base value and the clip's live value separately. Double-tap a numeric control label in the editor to restore its default. <strong>SLEW</strong> smooths continuous engine and envelope changes. Mixer and send curves interpolate between recorded points.</p>
         <h2 id="projects">Save a scene or project</h2>
-        <p>Use <strong>SCENES</strong> to keep paths, material layout, engine edits, mixer settings, and recorded control movement. Use the project tools in <strong>SETUP</strong> to export a portable backup with the referenced WAVs.</p>
+        <p>Use <strong>SCENES</strong> to keep paths, material layout, engine edits, mixer settings, all four clips and the selected slot. Earlier Bank Clip recordings open in Clip 1. Choose <strong>SETUP → FILES → SAVE PROJECT</strong> to export a portable backup with the referenced WAVs. Use <strong>LOAD PROJECT</strong> on the same page to restore it.</p>
         <h2 id="record">Record a performance</h2>
-        <p>Use the recording controls in <strong>SETUP</strong> to capture a stereo WAV or a performance video. Finish the take before copying it off the Thor.</p>
+        <p>Open <strong>SETUP → RECORD → CAPTURE</strong> and choose an upper-screen MP4, both screens as MP4, or a stereo WAV. Tap <strong>STOP TAKE</strong> to finish. For a playable WAV of the internal mix, link your instrument folder under <strong>SETUP → FILES → APP FOLDER</strong>, then use <strong>RECORD → RESAMPLE</strong>. Tap <strong>STOP RESAMPLE</strong> to save it under <code>Samples/Resamples</code>.</p>
         <h2 id="transfer">Move files over USB or Wi-Fi</h2>
-        <p>Open <strong>SETUP → FILES → WEB TRANSFER → CHOOSE SLAB FOLDER</strong> and choose Documents. Use <strong>SHARE OVER WI-FI</strong> or follow the USB instructions shown there. Import files from <strong>SOUND → LOAD WAV</strong> or <strong>FOLDER</strong>.</p>
+        <p>Open <strong>SETUP → FILES → WEB TRANSFER → CHOOSE SLAB FOLDER</strong> and choose Documents. Use <strong>SHARE OVER WI-FI</strong> or follow the USB instructions shown there. Import files from <strong>SOUND → LOAD WAVS</strong> or <strong>FOLDER</strong>.</p>
         <nav class="page-nav" aria-label="Chapter navigation"><a class="page-nav-link" href="sound.html"><span>Previous</span>Sound</a></nav>
       </main>
       <aside class="toc" aria-label="On this page"><div class="toc-section"><h2>On this page</h2><a href="#control-clips">Record parameter movement</a><a href="#projects">Save a scene or project</a><a href="#record">Record a performance</a><a href="#transfer">Move files over USB or Wi-Fi</a></div></aside>

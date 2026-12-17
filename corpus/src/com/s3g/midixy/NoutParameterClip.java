@@ -10,21 +10,39 @@ import java.util.TreeMap;
 final class NoutParameterClip {
     static final int TICKS = 4096, POINTS = 2048;
     static final int STRIDE = NoutSamplePatch.PARAMETERS;
-    static final int PARAMS = GestureEngine.LANES * STRIDE;
     final TreeMap<Integer, TreeMap<Integer, Integer>> lanes = new TreeMap<>();
     static final int MAX_SLEW_MS = 500;
     static final int DEFAULT_LENGTH = 4000, DEFAULT_SLEW = 35;
     int length = DEFAULT_LENGTH, slewMs = DEFAULT_SLEW;
-    boolean enabled = true;
+    // Keep mix IDs outside the engine control range so patch strides can grow.
+    static final int MIX_BASE = 0x4000, ENSEMBLE = 4;
+    static final String[] MIX_NAMES = {"LEVEL", "PAN", "DELAY SEND", "REVERB SEND", "ENSEMBLE SEND"};
+
+    static int mixKey(int path, int control) { return MIX_BASE + path * MIX_NAMES.length + control; }
+
+    static int pathOf(int key) { return key < MIX_BASE ? key / STRIDE : (key - MIX_BASE) / MIX_NAMES.length; }
+
+    static int controlOf(int key) { return key < MIX_BASE ? key % STRIDE : (key - MIX_BASE) % MIX_NAMES.length; }
+
+    static boolean discrete(int key) {
+        return key < MIX_BASE && NoutSamplePatch.CONTROLS[key % STRIDE].discrete();
+    }
+
+    boolean hasMix(int path) {
+        if (lanes.isEmpty()) return false;
+        int first = mixKey(path, 0);
+        Integer id = lanes.ceilingKey(first);
+        return id != null && id < first + MIX_NAMES.length;
+    }
     private int points;
 
     int tick(long millis) { return (int) (Math.floorMod(millis, length) * TICKS / length); }
 
-    void record(int parameter, int tick, int before, int value, boolean replace) {
+    boolean record(int parameter, int tick, int before, int value, boolean replace) {
         TreeMap<Integer, Integer> lane = lanes.get(parameter);
         if (replace || lane == null) {
             int remaining = points - (lane == null ? 0 : lane.size());
-            if (remaining > POINTS - 3) return;
+            if (remaining > POINTS - 3) return false;
             points = remaining;
             lane = new TreeMap<>();
             lanes.put(parameter, lane);
@@ -34,11 +52,13 @@ final class NoutParameterClip {
         }
         if (points < POINTS || lane.containsKey(tick)) {
             if (lane.put(tick, value) == null) points++;
+            return true;
         }
+        return false;
     }
 
     boolean playsPath(int path) {
-        if (!enabled || lanes.isEmpty()) return false;
+        if (lanes.isEmpty()) return false;
         int first = path * STRIDE;
         Integer parameter = lanes.ceilingKey(first);
         return parameter != null && parameter < first + STRIDE;
@@ -50,11 +70,11 @@ final class NoutParameterClip {
 
     float target(int parameter, int tick, int fallback) {
         TreeMap<Integer, Integer> lane = lanes.get(parameter);
-        if (!enabled || lane == null || lane.isEmpty()) return fallback;
+        if (lane == null || lane.isEmpty()) return fallback;
         Map.Entry<Integer, Integer> lower = lane.floorEntry(tick);
         Map.Entry<Integer, Integer> upper = lane.higherEntry(tick);
         if (lower == null) return lane.firstEntry().getValue();
-        if (upper == null || NoutSamplePatch.CONTROLS[parameter % STRIDE].discrete()) return lower.getValue();
+        if (upper == null || discrete(parameter)) return lower.getValue();
         float fraction = (tick - lower.getKey()) / (float) (upper.getKey() - lower.getKey());
         return lower.getValue() + (upper.getValue() - lower.getValue()) * fraction;
     }
@@ -63,21 +83,18 @@ final class NoutParameterClip {
         NoutParameterClip result = new NoutParameterClip();
         result.length = length;
         result.slewMs = slewMs;
-        result.enabled = enabled;
         result.points = points;
         lanes.forEach((param, lane) -> result.lanes.put(param, new TreeMap<>(lane)));
         return result;
     }
 
     boolean same(NoutParameterClip other) {
-        return enabled == other.enabled && length == other.length && slewMs == other.slewMs && lanes.equals(other.lanes);
+        return length == other.length && slewMs == other.slewMs && lanes.equals(other.lanes);
     }
 
     void clear() { lanes.clear(); points = 0; }
 
-    void write(DataOutputStream out) throws IOException {
-        out.writeShort(length);
-        out.writeBoolean(enabled);
+    void writeCurves(DataOutputStream out) throws IOException {
         out.writeShort(points);
         for (Map.Entry<Integer, TreeMap<Integer, Integer>> lane : lanes.entrySet()) {
             for (Map.Entry<Integer, Integer> point : lane.getValue().entrySet()) {
@@ -89,20 +106,28 @@ final class NoutParameterClip {
         out.writeShort(slewMs);
     }
 
-    static NoutParameterClip read(DataInputStream in, int stride, boolean hasSlew, boolean wideKey) throws IOException {
+    static NoutParameterClip readCurves(DataInputStream in, int length, int stride, boolean hasSlew, boolean wideKey, boolean mixKeys) throws IOException {
         NoutParameterClip clip = new NoutParameterClip();
-        clip.length = in.readUnsignedShort();
-        clip.enabled = in.readBoolean();
+        clip.length = length;
         int size = in.readUnsignedShort();
         if (clip.length < 250 || clip.length > 30_000 || size > POINTS) throw new IOException("Invalid clip");
         for (int i = 0; i < size; i++) {
             int key = wideKey ? in.readUnsignedShort() : in.readUnsignedByte();
             int tick = in.readUnsignedShort(), value = in.readShort();
-            int parameter = key % stride;
-            int lane = key / stride;
-            if (lane >= GestureEngine.LANES || tick >= TICKS || value < NoutSamplePatch.CONTROLS[parameter].min
-                    || value > NoutSamplePatch.CONTROLS[parameter].max) throw new IOException("Invalid clip point");
-            clip.record(lane * NoutSamplePatch.PARAMETERS + parameter, tick, value, value, false);
+            if (tick >= TICKS) throw new IOException("Invalid clip time");
+            if (mixKeys && key >= MIX_BASE) {
+                int min = controlOf(key) == RoutSynth.Mix.PAN.ordinal() ? -100 : 0;
+                if (pathOf(key) >= GestureEngine.LANES || value < min || value > 100)
+                    throw new IOException("Invalid mixer clip point");
+            } else {
+                int lane = key / stride, parameter = key % stride;
+                if (lane >= GestureEngine.LANES || value < NoutSamplePatch.CONTROLS[parameter].min
+                        || value > NoutSamplePatch.CONTROLS[parameter].max) throw new IOException("Invalid clip point");
+                key = lane * STRIDE + parameter;
+            }
+            if (clip.lanes.computeIfAbsent(key, ignored -> new TreeMap<>()).put(tick, value) != null)
+                throw new IOException("Duplicate clip point");
+            clip.points++;
         }
         if (hasSlew) {
             clip.slewMs = in.readUnsignedShort();

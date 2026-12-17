@@ -105,7 +105,7 @@ final class RoutDrumEditor extends LinearLayout {
         button(footer, "Audition", this::audition);
         button(footer, "Reset", this::reset);
         button(footer, "Random", this::randomizePage);
-        PanelStyle.menuButton(button(footer, "Save", () -> owner.nameSoundPreset(patch(), synth != null)), true, true);
+        button(footer, "Save", () -> owner.nameSoundPreset(patch(), synth != null));
         show(page);
     }
 

@@ -1,6 +1,7 @@
 #include "thru_sample_analysis.h"
 #include "thru_spectral.h"
 #include <numeric>
+#include <stdexcept>
 #include <jni.h>
 #include <string>
 
@@ -213,7 +214,7 @@ std::array<bool, limit> spreadRests(int slots, int rows, int rests) {
     return silent;
 }
 
-jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int single, int perFile, int total, int rests) {
+jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int single, int perFile, int total, int rests, bool requireAll) {
     const int files = env->GetArrayLength(paths);
     const float seconds = files == 1 ? single : std::min(float(perFile), float(total) / files);
     std::vector<std::string> names;
@@ -227,7 +228,11 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
         env->ReleaseStringUTFChars(name, path);
         env->DeleteLocalRef(name);
         const auto source = s3g_thru_synth::loadSource(names.back().c_str(), false, rate, neverCancel, "sgSo", seconds);
-        if (!source) continue;
+        if (!source) {
+            if (requireAll) throw std::runtime_error("Could not decode WAV " + std::to_string(file + 1)
+                    + " of " + std::to_string(files) + " in filename order");
+            continue;
+        }
         for (const auto& chunk : s3g_thru_build::analyse(*source, {}, neverCancel, noProgress)) {
             if (chunk.end - chunk.begin >= 2) available.push_back({file, chunk});
         }
@@ -331,7 +336,7 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_s3g_midixy_NoutCorpus_analyse(JNIEnv* env, jclass, jobjectArray paths, jint sort,
-                                         jint cells, jint single, jint perFile, jint total, jint rests, jboolean oldLayout) {
+                                         jint cells, jint single, jint perFile, jint total, jint rests, jboolean oldLayout, jboolean requireAll) {
     const int count = env->GetArrayLength(paths);
     if (count < 1 || count > 32) return nullptr;
     try {
@@ -339,7 +344,7 @@ Java_com_s3g_midixy_NoutCorpus_analyse(JNIEnv* env, jclass, jobjectArray paths, 
         const int slots = std::clamp(int(cells), 1, limit);
         return expanded(env, paths, std::clamp(int(sort), 0, 3), slots,
                         std::clamp(int(single), 1, 120), std::clamp(int(perFile), 1, 120),
-                        std::clamp(int(total), 32, 600), std::clamp(int(rests), -1, slots - 1));
+                        std::clamp(int(total), 32, 600), std::clamp(int(rests), -1, slots - 1), requireAll);
     } catch (const std::exception& error) {
         const auto type = env->FindClass("java/io/IOException");
         if (type) env->ThrowNew(type, error.what());

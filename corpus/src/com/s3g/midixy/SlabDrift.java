@@ -9,7 +9,7 @@ import java.util.Arrays;
 final class SlabDrift {
     static final int DEFAULT_AMOUNT = 60, DEFAULT_SETTLE = 55;
     private static final int CELLS = RoutSynth.FIELD_CELLS, PATHS = GestureEngine.LANES;
-    private static final float LIMIT = .29f;
+    private static final float LIMIT = 1.45f;
     int amount = DEFAULT_AMOUNT, settle = DEFAULT_SETTLE, revision;
     boolean frozen, moving;
     final float[] x = new float[CELLS], y = new float[CELLS];
@@ -18,7 +18,9 @@ final class SlabDrift {
     private final float[] lastX = new float[PATHS], lastY = new float[PATHS];
     private final float[] dirX = new float[PATHS], dirY = new float[PATHS];
     private final int[] contact = new int[PATHS];
-    private long previous;
+    private final int[] drivenCell = new int[PATHS];
+    private final long[] drivenAt = new long[PATHS];
+    private long previous, frameTime;
     private boolean collecting;
 
     SlabDrift() { resetContacts(); }
@@ -28,6 +30,7 @@ final class SlabDrift {
         Arrays.fill(contact, RoutSynth.REST);
         Arrays.fill(dirX, 0);
         Arrays.fill(dirY, 0);
+        Arrays.fill(drivenCell, -1);
     }
 
     void home() {
@@ -70,21 +73,36 @@ final class SlabDrift {
         collecting = false;
         if (frozen || amount == 0) { previous = 0; return false; }
         if (previous != 0 && now - previous < 40) return false;
+        frameTime = now;
         Arrays.fill(forceX, 0); Arrays.fill(forceY, 0);
         return collecting = true;
     }
 
     void drive(int path, int cell, float level, RoutSynthGeometry g) {
         if (!collecting || level < .0003f || cell < 0 || cell >= RoutSynth.FIRST_REST || g.spacing[cell] <= 0) return;
-        float strength = 6f * amount * .01f * (float)Math.sqrt(Math.min(1f, level));
+        // Compress the measured level for motion so a quiet fragment still makes a readable strike.
+        float energy = (float)Math.sqrt(Math.sqrt(Math.min(1f, level / .22f)));
+        float response = amount * .01f * energy;
+        float strength = 13f * response;
         float dx = dirX[path], dy = dirY[path];
         if (dx == 0 && dy == 0) { dx = .8f; dy = .6f; }
+        boolean strike = drivenCell[path] != cell || frameTime - drivenAt[path] > 130;
+        drivenCell[path] = cell;
+        drivenAt[path] = frameTime;
+        if (strike) {
+            vx[cell] += 5.5f * response * dx;
+            vy[cell] += 5.5f * response * dy;
+        }
         forceX[cell] += strength * dx;
         forceY[cell] += strength * dy;
         int neighbor = g.neighbor[cell];
         if (neighbor >= 0 && neighbor < RoutSynth.FIRST_REST) {
-            forceX[neighbor] += .28f * strength * dx;
-            forceY[neighbor] += .28f * strength * dy;
+            forceX[neighbor] += .48f * strength * dx;
+            forceY[neighbor] += .48f * strength * dy;
+            if (strike) {
+                vx[neighbor] += 2.6f * response * dx;
+                vy[neighbor] += 2.6f * response * dy;
+            }
         }
     }
 
@@ -95,8 +113,8 @@ final class SlabDrift {
         previous = now;
         boolean changed = false;
         moving = false;
-        float spring = 20f - .16f * settle;
-        float damping = (float)Math.exp(-1.8f * Math.sqrt(spring) * dt);
+        float spring = 10f - .075f * settle;
+        float damping = (float)Math.exp(-1.55f * Math.sqrt(spring) * dt);
         for (int c = 0; c < CELLS; c++) {
             float ox = x[c], oy = y[c];
             vx[c] = (vx[c] + (forceX[c] - spring * ox) * dt) * damping;

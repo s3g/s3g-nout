@@ -122,7 +122,7 @@ final class RoutController {
         if (hy != 0 && hy != hatY) navigate(hy < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, time, true);
         hatX = hx;
         hatY = hy;
-        if (!owner.soundPanelOpen() && owner.chainNavigationPanel() == null) owner.controllerSticks(x, rightX, rightY);
+        if (!owner.controllerEditorOpen() && owner.chainNavigationPanel() == null) owner.controllerSticks(x, rightX, rightY);
         return true;
     }
 
@@ -219,7 +219,7 @@ final class RoutController {
         lastFromHat = fromHat;
         int dx = code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
         int dy = code == KeyEvent.KEYCODE_DPAD_UP ? -1 : code == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
-        if (owner.soundPanelOpen()) {
+        if (owner.controllerEditorOpen()) {
             owner.moveSoundPanel(dx, dy);
             return;
         }

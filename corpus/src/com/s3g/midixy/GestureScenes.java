@@ -16,7 +16,7 @@ final class GestureScenes {
     private static final int MIXER_EQ_VERSION = 26, EQ_FREQUENCY_VERSION = 27;
     private static final int MODULATION_VERSION = 28, SYNTH_EFFECT_VERSION = 29, ATTACK_CURVE_VERSION = 30;
     private static final int BANK_MUTE_VERSION = 31, MATERIAL_VERSION = 32, EXTENDED_MATERIAL = 33, DISTRIBUTED_RESTS = 34, CLIP_SLEW = 35;
-    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40;
+    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40, TRAVELLING_PLATES = 41, FOUR_CLIPS = 42;
     private static final int MAX_SAMPLES = GestureEngine.MAX_CAPTURE_MS / 8 + 2;
 
     static final class Scene {
@@ -187,7 +187,11 @@ final class GestureScenes {
         out.writeInt(MAGIC);
         Scene[] banks = scene.banks == null ? new Scene[] {scene} : scene.banks;
         int version = scene.phrase.setting() == 0 ? CORPUS_ENVELOPES : PHRASE_VERSION;
-        for (Scene bank : banks) if (bank.synth != null) { version = PLATE_DRIFT; break; }
+        for (Scene bank : banks) {
+            if (bank.synth == null) continue;
+            version = TRAVELLING_PLATES;
+            if (bank.synth.clips.needsFourSlotFormat()) { version = FOUR_CLIPS; break; }
+        }
 
         out.writeInt(version);
         if (version >= LEGACY_PERCUSSION) {
@@ -267,7 +271,7 @@ final class GestureScenes {
             for (NoutSamplePatch[] mode : material.samplePatches) {
                 for (NoutSamplePatch patch : mode) patch.write(out);
             }
-            material.clip.write(out);
+            material.clips.write(out, version >= FOUR_CLIPS);
             material.analysis.write(out);
             for (int cell = RoutSynth.LEGACY_FIELD_CELLS; cell < RoutSynth.FIELD_CELLS; cell++) {
                 out.writeFloat(material.cellX[cell]);
@@ -281,7 +285,7 @@ final class GestureScenes {
     static Scene read(DataInputStream in) throws IOException {
         if (in.readInt() != MAGIC) throw new IOException("Unsupported scene format");
         int version = in.readInt();
-        if (version < 1 || version > PLATE_DRIFT) {
+        if (version < 1 || version > FOUR_CLIPS) {
             throw new IOException("Unsupported scene format");
         }
         Scene result;
@@ -430,7 +434,7 @@ final class GestureScenes {
                 for (int path = 0; path < row.length; path++) row[path] = NoutSamplePatch.read(in, parameters);
             }
             if (version < ENGINE_DOMAINS) synth.migrateSamplePatches(mode, patches[0], patches[1]);
-            synth.clip = NoutParameterClip.read(in, parameters, version >= CLIP_SLEW, version >= ENGINE_DOMAINS);
+            synth.clips.read(in, parameters, version >= CLIP_SLEW, version >= ENGINE_DOMAINS, version >= FOUR_CLIPS);
             if (version >= EXTENDED_MATERIAL) {
                 synth.analysis = NoutAnalysis.read(in, version >= DISTRIBUTED_RESTS);
                 for (int cell = RoutSynth.LEGACY_FIELD_CELLS; cell < RoutSynth.FIELD_CELLS; cell++) {

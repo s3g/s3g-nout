@@ -30,10 +30,10 @@ final class NoutClipTimeline extends LinearLayout {
         labelWidth = dp(137);
         valueWidth = dp(88);
         setOrientation(VERTICAL);
-        if (material.clip.lanes.isEmpty()) {
+        if (material.clips.current().lanes.isEmpty()) {
             ruler = null;
             TextView empty = new TextView(context);
-            empty.setText("Record an engine control to add it here.");
+            empty.setText("Record a sound or mixer control to add it here.");
             PanelStyle.menuText(empty, true, false);
             empty.setTextColor(PanelStyle.DIM);
             empty.setGravity(Gravity.CENTER_VERTICAL);
@@ -49,9 +49,9 @@ final class NoutClipTimeline extends LinearLayout {
         scroll.setVerticalScrollBarEnabled(true);
         LinearLayout rows = new LinearLayout(context);
         rows.setOrientation(VERTICAL);
-        for (Map.Entry<Integer, ? extends SortedMap<Integer, Integer>> lane : material.clip.lanes.entrySet()) {
+        for (Map.Entry<Integer, ? extends SortedMap<Integer, Integer>> lane : material.clips.current().lanes.entrySet()) {
             if (lane.getValue().isEmpty()) continue;
-            int key = lane.getKey(), path = key / NoutParameterClip.STRIDE;
+            int key = lane.getKey(), path = NoutParameterClip.pathOf(key);
             Track track = new Track(context, key, lane.getValue(), colors[path]);
             tracks.add(track);
             rows.addView(track, new LayoutParams(-1, dp(44)));
@@ -62,9 +62,9 @@ final class NoutClipTimeline extends LinearLayout {
 
     boolean advance(long now) {
         if (ruler == null) return false;
-        int nextTick = material.clip.enabled ? material.clip.tick(now - material.clipStart) : -1;
-        if (length != material.clip.length) {
-            length = material.clip.length;
+        int nextTick = material.clips.playing ? material.clipTick(now) : -1;
+        if (length != material.clips.current().length) {
+            length = material.clips.current().length;
             for (int i = 0; i < times.length; i++) {
                 times[i] = i == 0 ? "0" : String.format(Locale.ROOT, "%.2f", length * i / 4000.0);
             }
@@ -75,7 +75,7 @@ final class NoutClipTimeline extends LinearLayout {
             ruler.invalidate();
             for (Track track : tracks) track.invalidate();
         }
-        return nextTick >= 0;
+        return nextTick >= 0 && !material.clipPaused();
     }
 
     private int dp(float value) {
@@ -139,10 +139,11 @@ final class NoutClipTimeline extends LinearLayout {
             this.key = key;
             this.points = points;
             this.color = color;
-            path = key / NoutParameterClip.STRIDE;
-            parameter = key % NoutParameterClip.STRIDE;
+            path = NoutParameterClip.pathOf(key);
+            parameter = NoutParameterClip.controlOf(key);
             NoutSamplePatch patch = material.samplePatch(path);
-            title = RoutPercussion.pathName(path) + "  " + GestureActivity.sampleParameterName(patch.engine, parameter);
+            title = RoutPercussion.pathName(path) + "  " + (key >= NoutParameterClip.MIX_BASE
+                    ? NoutParameterClip.MIX_NAMES[parameter] : GestureActivity.sampleParameterName(patch.engine, parameter));
             int bottom = points.get(points.firstKey()), top = bottom;
             for (int value : points.values()) {
                 bottom = Math.min(bottom, value);
@@ -156,7 +157,7 @@ final class NoutClipTimeline extends LinearLayout {
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
             curve.rewind();
             curve.moveTo(labelWidth, valueY(points.get(points.firstKey())));
-            boolean steps = NoutSamplePatch.CONTROLS[parameter].discrete();
+            boolean steps = NoutParameterClip.discrete(key);
             int prior = points.get(points.firstKey());
             for (Map.Entry<Integer, Integer> point : points.entrySet()) {
                 float x = timingX(this, point.getKey());
@@ -196,8 +197,8 @@ final class NoutClipTimeline extends LinearLayout {
             canvas.drawText(title, dp(10), baseline, paint);
             if (tick < 0) return;
 
-            float current = material.effectiveClipValue(path, parameter,
-                    material.clip.target(key, tick, points.get(points.firstKey())));
+            float current = material.clips.current().target(key, tick, points.get(points.firstKey()));
+            if (key < NoutParameterClip.MIX_BASE) current = material.effectiveClipValue(path, parameter, current);
             int value = Math.round(current);
             float x = Math.min(right, timingX(this, tick));
             paint.setColor(PanelStyle.ACCENT);
@@ -206,7 +207,9 @@ final class NoutClipTimeline extends LinearLayout {
             canvas.drawCircle(x, valueY(current), dp(3.5f), paint);
             if (displayed != value) {
                 displayed = value;
-                displayText = GestureActivity.sampleParameterLabel(parameter, value);
+                if (key < NoutParameterClip.MIX_BASE) displayText = GestureActivity.sampleParameterLabel(parameter, value);
+                else if (parameter == RoutSynth.Mix.PAN.ordinal()) displayText = GestureActivity.panLabel(100 + value);
+                else displayText = value + "%";
             }
             paint.setColor(PanelStyle.TEXT);
             paint.setTextAlign(Paint.Align.RIGHT);

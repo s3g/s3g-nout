@@ -13,6 +13,43 @@ final class NoutEnginePages {
         }
     }
 
+    // Slider positions are private to the editor. Patches and clips keep physical units.
+    static final class LowRange {
+        static final int TRAVEL = 1000;
+        private final int min;
+        private final double logSpan;
+
+        LowRange(int parameter) {
+            Control control = CONTROLS[parameter];
+            min = control.min;
+            logSpan = Math.log1p(control.max - min);
+        }
+
+        int valueAt(int position) {
+            return min + (int) Math.round(Math.expm1(logSpan * position / TRAVEL));
+        }
+
+        int positionOf(int value) {
+            return (int) Math.round(TRAVEL * Math.log1p(value - min) / logSpan);
+        }
+    }
+
+    private static final LowRange PULSE_SPEED = new LowRange(PULSE_RATE);
+    private static final LowRange PULSE_FORM = new LowRange(FORM);
+    private static final LowRange PULSE_DENSITY = new LowRange(DENSITY);
+    private static final LowRange PULSE_SIZE = new LowRange(SIZE);
+
+    static LowRange lowRange(Engine engine, int parameter) {
+        if (engine != Engine.PULSAR) return null;
+        switch (parameter) {
+            case PULSE_RATE: return PULSE_SPEED;
+            case FORM: return PULSE_FORM;
+            case DENSITY: return PULSE_DENSITY;
+            case SIZE: return PULSE_SIZE;
+            default: return null;
+        }
+    }
+
     static Page[] forEngine(Engine engine) {
         switch (engine) {
             case SAMPLE: return new Page[]{
