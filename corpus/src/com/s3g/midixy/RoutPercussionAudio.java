@@ -24,21 +24,53 @@ final class RoutPercussionAudio {
     private final Runnable reportFailure, outputChanged;
     private final Handler ui;
     final SlabVoiceLevels plateLevels = new SlabVoiceLevels();
+    private final AtomicReferenceArray<SlabScreen.Contact> screenContacts = new AtomicReferenceArray<>(NoutCorpusVoices.PREVIEW);
+
+    void setScreenContact(int slot, SlabScreen screen, GestureEngine.Lane lane, float aspect) {
+        SlabScreen.Contact previous = screenContacts.get(slot);
+        // A loop wrap or fresh strike can jump across the field without travelling through it.
+        long segment = (lane.pathCycle << 10) | lane.articulation();
+        SlabScreen.Contact next = screen.contact(previous, lane.current.x, lane.current.y, aspect, segment);
+        if (previous != next) screenContacts.set(slot, next);
+    }
     final RoutOutputTrim outputTrim = new RoutOutputTrim();
     private final AtomicReferenceArray<NoutCorpusVoices.Target> corpusTargets =
             new AtomicReferenceArray<>(NoutCorpusVoices.SLOTS);
 
     void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
                   NoutSamplePatch patch, RoutPercussion.Route route) {
+        material(slot, corpus, cell, velocity, articulation, pathArticulation, pressure, patch, route, -1);
+    }
+
+    NoutCorpusVoices.Target materialTarget(int slot) { return corpusTargets.get(slot); }
+
+    void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
+                  NoutSamplePatch patch, RoutPercussion.Route route, int adjacent) {
+        material(slot, corpus, cell, velocity, articulation, pathArticulation, pressure, patch, route, adjacent, 0, -1);
+    }
+
+    void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
+                  NoutSamplePatch patch, RoutPercussion.Route route, int adjacent, int crossing, int edgePartner) {
+        material(slot, corpus, cell, velocity, articulation, pathArticulation, pressure, patch, route, adjacent, crossing, edgePartner, 0);
+    }
+
+    void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
+                  NoutSamplePatch patch, RoutPercussion.Route route, int adjacent, int crossing, int edgePartner, float edgeDepth) {
+        material(slot,corpus,cell,velocity,articulation,pathArticulation,pressure,patch,route,adjacent,crossing,edgePartner,edgeDepth,.5f);
+    }
+
+    void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
+                  NoutSamplePatch patch, RoutPercussion.Route route, int adjacent, int crossing, int edgePartner, float edgeDepth, float gesture) {
         NoutCorpusVoices.Target previous = corpusTargets.get(slot);
         if (corpus == null || !corpus.populated(cell)) {
             if (previous != null) corpusTargets.set(slot, null);
         } else if (previous == null || previous.corpus != corpus || previous.cell != cell
                 || previous.velocity != velocity || previous.articulation != articulation
                 || previous.pathArticulation != pathArticulation || previous.pressure != pressure
-                || previous.patch != patch || previous.route != route) {
+                || previous.patch != patch || previous.route != route || adjacent >= 0 && previous.partnerCell != adjacent
+                || previous.gesture != gesture || previous.edgeDepth != edgeDepth || previous.crossing != crossing || (edgePartner >= 0 && previous.edge.partnerCell != edgePartner)) {
             corpusTargets.set(slot, new NoutCorpusVoices.Target(corpus, cell, velocity, articulation,
-                    pathArticulation, pressure, patch, route));
+                    pathArticulation, pressure, patch, route, adjacent, crossing, edgePartner, edgeDepth, gesture));
         }
     }
 
@@ -339,7 +371,7 @@ final class RoutPercussionAudio {
                 int minimumFrames = minimumBytes / (CHANNELS * Short.BYTES);
                 int queue = resize(track, profile.startingFrames(burst, BLOCK, minimumFrames, fast, capacity));
                 RoutDrumSynth synth = new RoutDrumSynth(rate, full, null);
-                synth.setCorpusVoices(new NoutCorpusVoices(rate, corpusTargets, synthEffects, plateLevels));
+                synth.setCorpusVoices(new NoutCorpusVoices(rate, corpusTargets, synthEffects, plateLevels, screenContacts));
                 RoutDrumSynth.BankPeaks meters = new RoutDrumSynth.BankPeaks(rate);
                 boolean wasMetering = false;
                 short[] wire = new short[BLOCK * CHANNELS], recordWire = new short[wire.length];

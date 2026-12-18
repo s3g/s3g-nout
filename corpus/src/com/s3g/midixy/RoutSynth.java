@@ -47,6 +47,7 @@ final class RoutSynth {
     enum Mix { LEVEL, PAN, DELAY, REVERB }
     static final Mix[] MIX = Mix.values();
     final SlabDrift drift = new SlabDrift();
+    final SlabScreen screen = new SlabScreen();
     final RoutSynthGeometry geometry = new RoutSynthGeometry();
     final float[] cellX = new float[FIELD_CELLS], cellY = new float[FIELD_CELLS];
     final int[] cellSize = new int[FIELD_CELLS];
@@ -74,6 +75,7 @@ final class RoutSynth {
     int migratedSpectralPaths;
     String materialId = "", materialName = "";
     int materialSort;
+    boolean blendCrossings;
     NoutAnalysis analysis = NoutAnalysis.DEFAULT;
     NoutCorpus corpus;
     final NoutClipBank clips = new NoutClipBank();
@@ -109,6 +111,7 @@ final class RoutSynth {
         return clips.playing ? clips.current().target(NoutParameterClip.mixKey(path, control), tick, base) : base;
     }
 
+    final int[] assignedSounds = new int[2]; // One bit per path, separately for Time and Spectral.
     final NoutSamplePatch[][] samplePatches = new NoutSamplePatch[2][GestureEngine.LANES];
     private final NoutSamplePatch[] automated = new NoutSamplePatch[GestureEngine.LANES];
     private final NoutParameterClip[] activeClips = new NoutParameterClip[GestureEngine.LANES];
@@ -122,9 +125,30 @@ final class RoutSynth {
     NoutSamplePatch samplePatch(int lane) { return samplePatches[spectralPath(lane) ? 1 : 0][lane]; }
 
     void setSamplePatch(int lane, NoutSamplePatch patch) {
-        samplePatches[patch.engine.spectral() ? 1 : 0][lane] = patch;
+        int domain = patch.engine.spectral() ? 1 : 0;
+        assignedSounds[domain] |= 1 << lane;
+        samplePatches[domain][lane] = patch;
         if (!spectralMode && patch.engine.spectral()) migratedSpectralPaths |= 1 << lane;
         else migratedSpectralPaths &= ~(1 << lane);
+    }
+
+    boolean soundAssigned(int path) {
+        return (assignedSounds[spectralPath(path) ? 1 : 0] & (1 << path)) != 0;
+    }
+
+    void inferLegacyAssignments() {
+        for (int domain = 0; domain < 2; domain++) {
+            NoutSamplePatch initial = domain == 0 ? NoutSamplePatch.SAMPLE : NoutSamplePatch.PRISM;
+            for (int lane = 0; lane < GestureEngine.LANES; lane++)
+                if (!initial.same(samplePatches[domain][lane])) assignedSounds[domain] |= 1 << lane;
+        }
+        assignedSounds[1] |= migratedSpectralPaths;
+        for (NoutParameterClip clip : clips.slots)
+            for (int key : clip.lanes.keySet()) {
+                if (key >= NoutParameterClip.MIX_BASE) break;
+                int lane = NoutParameterClip.pathOf(key);
+                assignedSounds[spectralPath(lane) ? 1 : 0] |= 1 << lane;
+            }
     }
 
     void migrateSamplePatches(boolean legacyGrain, NoutSamplePatch[] slices, NoutSamplePatch[] grains) {
@@ -136,6 +160,22 @@ final class RoutSynth {
             }
             samplePatches[0][path] = legacyGrain && !grains[path].engine.spectral() ? grains[path] : slices[path];
         }
+    }
+
+    int adjacentPartner(int cell, NoutSamplePatch patch) {
+        if (corpus == null || !corpus.populated(cell) || !patch.usesPartner() || patch.values[NoutSamplePatch.PARTNER] >= 0) return -1;
+        geometry.updateSites(this);
+        int best = cell;
+        float nearest = Float.MAX_VALUE;
+        for (int i = 0; i < geometry.size; i++) {
+            int other = geometry.cells[i];
+            if (cell == other || !corpus.populated(other)) continue;
+            float dx = aspect * (geometry.siteX[cell] - geometry.siteX[other]);
+            float dy = geometry.siteY[cell] - geometry.siteY[other];
+            float distance = dx * dx + dy * dy;
+            if (distance < nearest) { nearest = distance; best = other; }
+        }
+        return best;
     }
 
     NoutSamplePatch playingPatch(int path, long now, boolean monitoring) {
@@ -176,8 +216,8 @@ final class RoutSynth {
     }
 
     private boolean sameMaterial(RoutSynth other) {
-        if (!drift.same(other.drift) || spectralMode != other.spectralMode || migratedSpectralPaths != other.migratedSpectralPaths
-                || !analysis.same(other.analysis) || materialSort != other.materialSort || !materialId.equals(other.materialId)
+        if (!Arrays.equals(assignedSounds, other.assignedSounds) || !screen.same(other.screen) || !drift.same(other.drift) || spectralMode != other.spectralMode || migratedSpectralPaths != other.migratedSpectralPaths
+                || !analysis.same(other.analysis) || blendCrossings != other.blendCrossings || materialSort != other.materialSort || !materialId.equals(other.materialId)
                 || !materialName.equals(other.materialName) || !clips.same(other.clips)) return false;
         for (int mode = 0; mode < samplePatches.length; mode++) {
             for (int lane = 0; lane < GestureEngine.LANES; lane++) {
@@ -223,12 +263,15 @@ final class RoutSynth {
     void applySettings(RoutSynth source) {
         if (keyboard != source.keyboard) nextKeyPath = -1;
         drift.copyFrom(source.drift);
+        screen.copyFrom(source.screen);
         enabled = source.enabled;
         spectralMode = source.spectralMode;
         migratedSpectralPaths = source.migratedSpectralPaths;
+        System.arraycopy(source.assignedSounds, 0, assignedSounds, 0, assignedSounds.length);
         materialId = source.materialId;
         materialName = source.materialName;
         materialSort = source.materialSort;
+        blendCrossings = source.blendCrossings;
         analysis = source.analysis;
         corpus = source.corpus;
         clips.copyFrom(source.clips);

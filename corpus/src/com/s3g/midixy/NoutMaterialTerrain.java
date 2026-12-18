@@ -54,7 +54,9 @@ final class NoutMaterialTerrain {
         return a + (py - row) * (b - a);
     }
 
-    static int tint(float level) {
+    static int tint(float level, boolean spectral) {
+        if (spectral) return 0xff000000 | Math.round(39 + 88 * level) << 16
+                | Math.round(33 + 56 * level) << 8 | Math.round(61 + 89 * level);
         return 0xff000000 | Math.round(27 + 104 * level) << 16
                 | Math.round(48 + 78 * level) << 8 | Math.round(52 + 15 * level);
     }

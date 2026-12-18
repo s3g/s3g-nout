@@ -100,6 +100,15 @@ final class NoutEnvelope {
         age = 0;
     }
 
+    void followGate(NoutEnvelope active) {
+        // A second source entering an open path joins its current attack/decay.
+        if (!active.held) return;
+        age = active.age;
+        ampFrom = active.ampFrom;
+        lastAmp = active.lastAmp;
+        lastFilter = active.lastFilter;
+    }
+
     void release() {
         held = false;
         released = 0;

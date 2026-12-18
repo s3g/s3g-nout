@@ -215,7 +215,7 @@ final class GestureSpaceView extends View {
             }
             region.close();
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(active ? 0xff435548 : rest ? 0xff1a2226 : synth.corpus.shade(cell, synth.materialSort));
+            paint.setColor(active ? (synth.spectralMode ? 0xff5c4a71 : 0xff435548) : rest ? 0xff1a2226 : synth.corpus.shade(cell, synth.materialSort, synth.spectralMode));
             canvas.drawPath(region, paint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dp(active ? 1.2f : .75f));
@@ -262,7 +262,7 @@ final class GestureSpaceView extends View {
             region.close();
             float level = .25f * (terrain.levels[a] + terrain.levels[a + 1] + terrain.levels[b] + terrain.levels[b + 1]);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(NoutMaterialTerrain.tint(level));
+            paint.setColor(NoutMaterialTerrain.tint(level, engine.synth.spectralMode));
             canvas.drawPath(region, paint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setColor(0x49313c42);
@@ -272,7 +272,7 @@ final class GestureSpaceView extends View {
                 contour(a, a + 1, b + 1, at);
                 contour(a, b + 1, b, at);
             }
-            paint.setColor(0x718aa592);
+            paint.setColor(engine.synth.spectralMode ? 0x719f98c4 : 0x718aa592);
             canvas.drawPath(contours, paint);
         }
         paint.setStyle(Paint.Style.FILL);

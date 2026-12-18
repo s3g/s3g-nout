@@ -94,11 +94,14 @@ final class NoutParameterClip {
 
     void clear() { lanes.clear(); points = 0; }
 
-    void writeCurves(DataOutputStream out) throws IOException {
+    void writeCurves(DataOutputStream out) throws IOException { writeCurves(out, STRIDE); }
+
+    void writeCurves(DataOutputStream out, int stride) throws IOException {
         out.writeShort(points);
         for (Map.Entry<Integer, TreeMap<Integer, Integer>> lane : lanes.entrySet()) {
             for (Map.Entry<Integer, Integer> point : lane.getValue().entrySet()) {
-                out.writeShort(lane.getKey());
+                int key = lane.getKey();
+                out.writeShort(key >= MIX_BASE ? key : pathOf(key) * stride + controlOf(key));
                 out.writeShort(point.getKey());
                 out.writeShort(point.getValue());
             }

@@ -121,11 +121,11 @@ final class RoutMixerNavigation {
     }
 
     private void drawFocus() {
-        int scale = Math.max(1, Math.round(focused.getResources().getDisplayMetrics().density));
+        float density = focused.getResources().getDisplayMetrics().density;
         GradientDrawable outline = new GradientDrawable();
         int accent = PanelStyle.ACCENT & 0x00ffffff;
-        outline.setColor(accent | (adjusting ? 0x42000000 : 0x21000000));
-        outline.setStroke((adjusting ? 3 : 2) * scale, PanelStyle.ACCENT);
+        outline.setColor(accent | (adjusting ? 0x20000000 : 0x0c000000));
+        outline.setStroke(Math.max(1, Math.round((adjusting ? 1.6f : 1f) * density)), PanelStyle.ACCENT);
         focused.setForeground(outline);
     }
 }

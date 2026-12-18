@@ -40,8 +40,12 @@ std::vector<Segment> analyse(const s3g_thru_synth::SourceAudio &audio,
                            std::hypot(right[j].real, right[j].imag));
   };
   const bool marked = audio.slices.count && s3g_thru::validSliceMap(audio.slices);
-  const auto hops = (n + hop - 1) / hop;
+  // A longer comparison window distinguishes a sustained change in tone from individual attacks.
+  const auto step = opts.regions ? std::max<std::size_t>(hop, std::lround(audio.rate * .020)) : hop;
+  using BandShape = std::array<float, 26>;
+  const auto hops = (n + step - 1) / step;
   std::vector<float> flux(marked ? 0 : hops), energy(marked ? 0 : hops);
+  std::vector<BandShape> profiles(!marked && opts.regions ? hops : 0);
   std::array<double, Plan::bins> previous{};
   float peak = 0;
   for (std::size_t f = 0; f < hops; ++f) {
@@ -50,8 +54,14 @@ std::vector<Segment> analyse(const s3g_thru_synth::SourceAudio &audio,
         return {};
       progress(unsigned(f * 35 / hops));
     }
-    if (!marked) {
-      spectrum(f * hop, n);
+    if (opts.regions && !marked) {
+      spectrum(f * step, n);
+      mel.processFrame(magnitude, bands, false, false, false, allocator);
+      double sum = 1.e-9;
+      for (int b = 0; b < 26; ++b) sum += bands(b);
+      for (int b = 0; b < 26; ++b) profiles[f][b] = float(bands(b) / sum);
+    } else if (!marked) {
+      spectrum(f * step, n);
       double positive = 0, sum = 0;
       for (std::size_t j = 0; j < Plan::bins; ++j) {
         const double x = magnitude(j);
@@ -62,10 +72,10 @@ std::vector<Segment> analyse(const s3g_thru_synth::SourceAudio &audio,
       flux[f] = float(positive / std::max(1e-8, sum));
     }
     double squares = 0;
-    for (std::size_t j = f * hop; j < std::min(n, (f + 1) * hop); ++j)
+    for (std::size_t j = f * step; j < std::min(n, (f + 1) * step); ++j)
       squares += .5 * (double(audio.left[j]) * audio.left[j] +
                        double(audio.right[j]) * audio.right[j]);
-    const float rms = float(std::sqrt(squares / hop));
+    const float rms = float(std::sqrt(squares / step));
     peak = std::max(peak, rms);
     if (!marked) energy[f] = rms;
   }
@@ -77,7 +87,32 @@ std::vector<Segment> analyse(const s3g_thru_synth::SourceAudio &audio,
   const auto lead =
       std::size_t(std::clamp(opts.preRollMs, 0.f, 30.f) * .001f * audio.rate);
   std::vector<std::size_t> bounds{0};
-  for (std::size_t f = 1; f + 1 < flux.size(); ++f) {
+  if (opts.regions && !marked) {
+    constexpr int radius = 9;
+    std::vector<float> novelty(hops);
+    for (std::size_t f = radius; f + radius <= hops; ++f) {
+      float difference = 0;
+      for (int b = 0; b < 26; ++b) {
+        float delta = 0;
+        for (int i = 0; i < radius; ++i)
+          delta += profiles[f+i][b] - profiles[f-radius+i][b];
+        difference += std::abs(delta);
+      }
+      float before = 0, after = 0;
+      for (int i = 0; i < radius; ++i) { before += energy[f-radius+i]; after += energy[f+i]; }
+      if (std::max(before, after) > peak * .004f * radius) {
+        const float floor = std::max(1.e-6f, peak * .002f) * radius;
+        novelty[f] = .5f * difference / radius
+                   + .05f * std::min(4.f, std::abs(std::log((after + floor) / (before + floor))));
+      }
+    }
+    for (std::size_t f = radius; f + radius < hops; ++f) {
+      if (novelty[f] < .22f || novelty[f] < novelty[f-1] || novelty[f] <= novelty[f+1]) continue;
+      auto at = f * step;
+      if (at >= bounds.back() + minFrames && n - at >= minFrames) bounds.push_back(at);
+    }
+  }
+  for (std::size_t f = 1; !opts.regions && f + 1 < flux.size(); ++f) {
     const auto at = f * hop;
     const auto since = at - bounds.back();
     const float threshold =

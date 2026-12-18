@@ -1,3 +1,4 @@
+#include "SpectralHeadroom.h"
 #include "thru_spectral.h"
 
 #include <jni.h>
@@ -15,14 +16,19 @@ constexpr int measurementHop = 128;
 
 enum Control {
     position, field, scan, pitch, blur, decay, tilt, smear, amplitude, frequency, offset,
-    gain, fadeMs, fragmentLength, cellFadeMs, controls
+    gain, fadeMs, fragmentLength, cellFadeMs, partialCount, matchSt, controls
 };
 
 float lerp(float a, float b, float t) { return a + (b - a) * t; }
 float wrap(float unit) { return unit - std::floor(unit); }
 
 using Frame = Bank::Frame;
-using Frames = std::array<Frame, frameCount>;
+struct Frames {
+    std::array<float,frameCount> times;
+    std::array<Frame,frameCount> bins;
+};
+
+#include "PlateLandmarks.h"
 
 void analyseFrame(JNIEnv* env, jshortArray pcm, int start, int length, int center, Frame& frame) {
     constexpr int window = static_cast<int>(Plan::size);
@@ -64,12 +70,17 @@ void analyseFrame(JNIEnv* env, jshortArray pcm, int start, int length, int cente
 }
 
 Bank::ReadFrame select(const Frames& frames, float unit) {
-    const float at = std::clamp(unit, 0.f, 1.f) * (frameCount - 1);
-    const int a = static_cast<int>(at);
-    return {&frames[a], &frames[std::min(a + 1, frameCount - 1)], at - a};
+    auto hi = std::upper_bound(frames.times.begin(), frames.times.end(), unit);
+    int b = std::clamp(int(hi - frames.times.begin()), 1, frameCount-1);
+    float span = frames.times[b] - frames.times[b-1];
+    float t = span > 0 ? std::clamp((unit-frames.times[b-1])/span, 0.f, 1.f) : 0;
+    return {&frames.bins[b-1], &frames.bins[b], t};
 }
 
+#include "PlatePartialTrails.h"
+
 struct State {
+    PartialTrails trails;
     Voice voice;
     Spectrum target{}, shaping{}, previousTarget{};
     float phase = 0, level = 0;
@@ -88,6 +99,28 @@ void diffuse(Spectrum& bins, float amount) {
         const std::size_t lo = k > 5 ? k - 5 : 0, hi = std::min(bins.size(), k + 6);
         bins[k].left = lerp(bins[k].left, (left[hi] - left[lo]) / (hi - lo), amount);
         bins[k].right = lerp(bins[k].right, (right[hi] - right[lo]) / (hi - lo), amount);
+    }
+}
+
+// A linked stereo gain per bin preserves the carrier's pan and phase.
+// EDGES compares each bin with its local neighborhood. CARVE follows the
+// partner's band energy relative to its full spectrum, cutting only the carrier.
+void shapeBands(Spectrum& carrier, const Spectrum& guide, bool carve, float amount) {
+    constexpr auto bins = Plan::bins;
+    std::array<float, bins + 1> sum{};
+    for (std::size_t k = 0; k < bins; ++k)
+        sum[k + 1] = sum[k] + guide[k].left + guide[k].right;
+    const float floor = 1.e-4f;
+    const float reference = std::max(floor, sum[bins] / bins);
+    const std::size_t radius = carve ? 4 : 2 + static_cast<std::size_t>(amount * 10);
+    for (std::size_t k = 1; k + 1 < bins; ++k) {
+        const auto lo = k > radius ? k - radius : 0, hi = std::min(bins, k + radius + 1);
+        const float local = (sum[hi] - sum[lo]) / (hi - lo);
+        const float magnitude = carrier[k].left + carrier[k].right;
+        const float gain = carve ? 1.f - amount * local / (local + reference)
+                : std::clamp(magnitude / (local + floor), .15f, 1.35f);
+        carrier[k].left *= gain;
+        carrier[k].right *= gain;
     }
 }
 
@@ -117,20 +150,20 @@ void resynthesize(State& state, const Frames* frames, int fragment, int partner,
     const float span = std::min(1.f, p[position] + .5f * p[field]) - start;
     const bool prism = engine == 1;
     const bool freeze = prism && mode == 1;
-    const bool imprint = !prism && mode == 1;
+    const bool imprint = !prism && mode == 1, carve = !prism && mode == 2;
     const auto active = select(frames[fragment], freeze ? p[position] : start + state.phase * span);
     const auto other = prism ? select(frames[fragment], p[position])
             : select(frames[partner], start + wrap(state.phase + p[offset]) * span);
     for (std::size_t k = 1; k + 1 < Plan::bins; ++k) {
         const float bin = k / p[pitch];
         auto a = active.sample(bin);
-        const auto b = other.sample(imprint ? k : bin);
         if (prism) {
-            if (mode == 2) { a.left = b.left; a.right = b.right; }
-            if (mode == 3) a.hz = b.hz;
-        } else if (imprint) {
-            state.shaping[k] = b;
+            if (mode == 2) { const auto b = other.sample(bin); a.left = b.left; a.right = b.right; }
+            if (mode == 3) a.hz = other.sample(bin).hz;
+        } else if (imprint || carve) {
+            state.shaping[k] = other.sample(k);
         } else {
+            const auto b = other.sample(bin);
             a.hz = lerp(a.hz, b.hz, p[frequency]);
             a.left = lerp(a.left, b.left, p[amplitude]);
             a.right = lerp(a.right, b.right, p[amplitude]);
@@ -139,7 +172,9 @@ void resynthesize(State& state, const Frames* frames, int fragment, int partner,
         a.hz *= p[pitch];
         state.target[k] = a;
     }
-    if (prism) diffuse(state.target, p[smear]);
+    if (prism && mode == 5) shapeBands(state.target, state.target, false, p[smear]);
+    else if (prism) diffuse(state.target, p[smear]);
+    else if (carve && p[amplitude] > 0) shapeBands(state.target, state.shaping, true, p[amplitude]);
     else if (imprint) s3g_daisy::ThruSpectralImprint::apply(state.target, state.shaping, p[amplitude]);
     if (state.cellFade > 0) blendCell(state);
     state.voice.synthesize(state.target, outputRate, p[blur], p[decay], prism && mode == 4, p[tilt]);
@@ -155,7 +190,7 @@ Java_com_s3g_midixy_NoutSpectral_frameBytes(JNIEnv*, jclass) { return sizeof(Fra
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_s3g_midixy_NoutSpectral_analyse(JNIEnv* env, jclass, jshortArray pcm, jintArray index,
-                                       jint fragments, jobject storage) {
+                                       jint fragments, jobject storage, jintArray landmarks, jshortArray freezes) {
     auto* data = static_cast<Frames*>(env->GetDirectBufferAddress(storage));
     if (!data || env->GetDirectBufferCapacity(storage) < jlong(fragments) * sizeof(Frames)) return;
     std::array<jint, 256> ranges{};
@@ -164,10 +199,26 @@ Java_com_s3g_midixy_NoutSpectral_analyse(JNIEnv* env, jclass, jshortArray pcm, j
     for (int i = 0; i < fragments; ++i) {
         auto& frames = *new (data + i) Frames{};
         const int start = ranges[2 * i], length = ranges[2 * i + 1];
+        if (length < 2) continue;
+        const auto probes = probePlate(env,pcm,start,length);
+        const auto centers = frameCenters(probes,length);
+        std::array<jint,2*markersPerKind> marks{};
+        findOrigins(probes,length,marks.data());
+        env->SetIntArrayRegion(landmarks,i*marks.size(),marks.size(),marks.data());
         for (int f = 0; f < frameCount; ++f) {
-            if (length <= 0) break;
-            const int center = static_cast<int>(std::int64_t(f) * (length - 1) / (frameCount - 1));
-            analyseFrame(env, pcm, start, length, center, frames[f]);
+            frames.times[f] = float(centers[f]) / (length-1);
+            analyseFrame(env, pcm, start, length, centers[f], frames.bins[f]);
+        }
+        constexpr int slots=5;
+        std::array<jshort,2*Plan::size> wave{};
+        for (int s=0;s<slots;++s) {
+            // Keep the window inside the plate where possible, including at either endpoint.
+            int margin=std::min(int(Plan::size)/2,length/2);
+            int center=margin+int(std::int64_t(s)*(length-2*margin)/(slots-1));
+            Frame frame{};
+            analyseFrame(env,pcm,start,length,center,frame);
+            makeFreeze(frame,wave.data());
+            env->SetShortArrayRegion(freezes,(i*slots+s)*wave.size(),wave.size(),wave.data());
         }
     }
 }
@@ -192,10 +243,12 @@ Java_com_s3g_midixy_NoutSpectral_render(JNIEnv* env, jclass, jobject storage, jo
     std::array<float, controls> p{};
     env->GetFloatArrayRegion(values, 0, p.size(), p.data());
     std::array<jfloat, maxBlock * 2> result{};
-    if (reset) {
+    if (reset || (state->engine == 3 && engine != 3)) {
         state->voice.reset();
         state->level = 0;
     }
+    if (reset || state->engine != engine || (state->articulation != articulation && engine == 3))
+        state->trails = {};
     if (reset || state->engine != engine || p[gain] == 0) state->cellFade = 0;
     if (!reset && p[cellFadeMs] >= 0) {
         state->cellFade = state->cellFadeLength = std::lround(p[cellFadeMs] * rate / 1000);
@@ -212,8 +265,22 @@ Java_com_s3g_midixy_NoutSpectral_render(JNIEnv* env, jclass, jobject storage, jo
 
     const float alpha = -std::expm1(-1000.f / (rate * std::max(2.f, p[fadeMs]) * .22f));
     for (int i = 0; i < count; ++i) {
-        if (state->voice.needsFrame()) resynthesize(*state, frames, fragment, partner, engine, mode, rate, p);
-        const auto stereo = state->voice.next();
+        std::array<float,2> stereo{};
+        if (engine == 3) {
+            if (state->trails.remaining <= 0) {
+                float lo=std::max(0.f,p[position]-.5f*p[field]);
+                float span=std::min(1.f,p[position]+.5f*p[field])-lo;
+                auto frame=select(frames[fragment],lo+state->phase*span);
+                state->trails.follow(frame,p[pitch],std::clamp(int(p[partialCount]),1,16),
+                        std::exp2(p[matchSt]/12.f),std::max(p[blur],float(state->cellFade)*1000/rate),p[decay],rate);
+                state->cellFade=std::max(0,state->cellFade-PartialTrails::hop);
+                state->phase=wrap(state->phase+p[scan]*PartialTrails::hop*sourceRate/(rate*std::max(1.f,p[fragmentLength]*span)));
+            }
+            stereo=state->trails.next(1.f/rate);
+        } else {
+            if (state->voice.needsFrame()) resynthesize(*state, frames, fragment, partner, engine, mode, rate, p);
+            stereo = state->voice.next();
+        }
         state->level += (p[gain] - state->level) * alpha;
         result[2 * i] = stereo[0] * state->level;
         result[2 * i + 1] = stereo[1] * state->level;

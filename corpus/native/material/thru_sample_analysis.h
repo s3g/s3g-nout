@@ -10,6 +10,7 @@ struct Segment {
   std::array<float, 15> feature{}; // MFCC 1..12, centroid, flatness, RMS dB.
 };
 struct AnalysisOptions {
+  bool regions = false;
   float sensitivity = .5f, minimumMs = 30, maximumMs = 500, preRollMs = 3;
 };
 using Cancel = std::function<bool()>;

@@ -85,6 +85,7 @@ final class GestureAutomation {
     final boolean angular;
     Take take;
     boolean playing;
+    private boolean transportHeld;
     float first, second, speed = 1;
     GestureEngine.Direction direction = GestureEngine.Direction.FORWARD;
     int phase;
@@ -212,6 +213,7 @@ final class GestureAutomation {
         motionPhase = startMotion = 0;
         phase = saved == null ? 0 : phaseForMotion(saved, direction, 0);
         started = time;
+        transportHeld = false;
         playing = saved != null && saved.playing;
         speed = saved == null ? 1 : saved.speed;
         if (saved == null) first = second = 0;
@@ -223,7 +225,7 @@ final class GestureAutomation {
     }
 
     Take snapshot() {
-        return take == null ? null : new Take(take.points, take.duration, playing, speed, direction);
+        return take == null ? null : new Take(take.points, take.duration, playing || transportHeld, speed, direction);
     }
 
     void setSpeed(float next, long time) {
@@ -246,8 +248,19 @@ final class GestureAutomation {
         second = point.second;
     }
 
+    void holdTransport(long time) {
+        if (!playing) return;
+        toggle(time);
+        transportHeld = true;
+    }
+
+    void resumeTransport(long time) {
+        if (transportHeld) toggle(time);
+    }
+
     void toggle(long time) {
         if (take == null || recording()) return;
+        transportHeld = false;
         sample(time);
         startMotion = motionPhase;
         started = time;

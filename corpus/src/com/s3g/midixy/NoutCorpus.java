@@ -25,36 +25,51 @@ import java.util.UUID;
 /** An immutable stereo corpus produced off the audio thread using Thru Material analysis. */
 final class NoutCorpus {
     static final int ZONES = 128, RATE = 48_000, SPECTRAL_FRAMES = 512;
-    static final String[] SORT = {"TIMBRE", "LEVEL", "LENGTH", "SOURCE"};
+    static final String[] SORT = {"TIMBRE", "LEVEL", "LENGTH", "SOURCE", "SIMILARITY"};
     private static final int MAX_FILES = 32;
     static final long SOURCE_BYTES = 52_000_000;
 
     static { System.loadLibrary("nout_material"); }
     private static native Object[] analyse(String[] files, int sort, int cells, int single,
-                                           int perFile, int total, int rests, boolean legacy, boolean requireAll) throws IOException;
+                                           int perFile, int total, int rests, boolean legacy, boolean requireAll, boolean regions) throws IOException;
 
-    final short[] pcm, spectra;
+    static final int MARKERS = 4, FREEZES = 5;
+    final short[] pcm, spectra, freezes;
+    final int[] landmarks;
+    final SlabPeriodMap[] periods;
     final java.nio.ByteBuffer frames;
     private final float[] traits;
-    private final int[] energyOrder;
+    private final int[] energyOrder, cellForFragment;
     final int[] index;
     final int count, cells;
     private final int playable;
-    final boolean legacy, fixedEdgeRests;
+    final boolean legacy, fixedEdgeRests, transformed;
 
     private NoutCorpus(Object[] pack, NoutAnalysis settings) {
+        this(pack, settings.legacy, settings.rests < 0, false);
+    }
+
+    NoutCorpus(Object[] pack, boolean legacy, boolean edgeRests, boolean transformed) {
+        this.legacy = legacy;
+        this.fixedEdgeRests = edgeRests;
+        this.transformed = transformed;
         pcm = (short[]) pack[0];
         index = (int[]) pack[1];
         count = index[0];
         cells = index[1];
         traits = (float[]) pack[2];
         spectra = (short[]) pack[3];
-        legacy = settings.legacy;
-        fixedEdgeRests = settings.rests < 0;
+        cellForFragment = new int[count];
+        java.util.Arrays.fill(cellForFragment, -1);
+        for (int cell = 0; cell < cells; cell++) if (populated(cell)) cellForFragment[neighbor(cell, 0)] = cell;
         int occupied = 0;
         for (int cell = 0; cell < cells; cell++) if (populated(cell)) occupied++;
         playable = occupied;
+        landmarks = new int[count * 2 * MARKERS];
+        freezes = new short[count * FREEZES * SPECTRAL_FRAMES * 2];
         frames = NoutSpectral.prepare(this);
+        periods = new SlabPeriodMap[count];
+        for (int i=0;i<count;i++) periods[i]=new SlabPeriodMap(pcm,start(i),length(i));
         Integer[] order = new Integer[count];
         for (int fragment = 0; fragment < count; fragment++) order[fragment] = fragment;
         java.util.Arrays.sort(order, java.util.Comparator.comparingDouble(fragment -> traits[fragment * 5 + 2]));
@@ -62,6 +77,29 @@ final class NoutCorpus {
         for (int rank = 0; rank < count; rank++) energyOrder[rank] = order[rank];
     }
 
+    int landmarkOrigin(int fragment, boolean body, int source, int length, int available, double phase, boolean reverse) {
+        int first = (fragment*2 + (body ? 1 : 0))*MARKERS;
+        int skip = source-start(fragment), count = 0;
+        int fallback = (int)(available*phase), nearest = Integer.MAX_VALUE;
+        for (int i=0;i<MARKERS && landmarks[first+i]>=0;i++) {
+            int pos = landmarks[first+i]-skip;
+            if (reverse) pos=length-1-pos;
+            if (pos>=0 && pos<=available) count++;
+            else {
+                int clipped=Math.max(0,Math.min(available,pos)), gap=Math.abs(pos-clipped);
+                if (gap<nearest) { nearest=gap; fallback=clipped; }
+            }
+        }
+        int pick=Math.min(count-1,(int)(phase*count));
+        for (int i=0;i<MARKERS && landmarks[first+i]>=0;i++) {
+            int pos = landmarks[first+i]-skip;
+            if (reverse) pos=length-1-pos;
+            if (pos>=0 && pos<=available && pick--==0) return pos;
+        }
+        return fallback;
+    }
+
+    int anchorCell(int fragment) { return cellForFragment[fragment]; }
     int playableCells() { return playable; }
     int energyOrdered(int event) { return energyOrder[Math.floorMod(event, count)]; }
 
@@ -73,13 +111,15 @@ final class NoutCorpus {
     float trait(int cell, int descriptor) { return traits[neighbor(cell, 0) * 5 + descriptor]; }
 
     float height(int cell, int sort) {
-        return !populated(cell) ? 0 : .12f + .72f * trait(cell, sort == 0 ? 0 : sort + 1);
+        return !populated(cell) ? 0 : .12f + .72f * trait(cell, sort == 0 || sort == 4 ? 0 : sort + 1);
     }
 
-    int shade(int cell, int sort) {
+    int shade(int cell, int sort, boolean spectral) {
         if (!populated(cell)) return 0xff171d20;
-        float t = trait(cell, sort == 0 ? 0 : sort + 1);
-        float noise = sort == 0 ? trait(cell, 1) : .4f;
+        float t = trait(cell, sort == 0 || sort == 4 ? 0 : sort + 1);
+        float noise = sort == 0 || sort == 4 ? trait(cell, 1) : .4f;
+        if (spectral) return 0xff000000 | Math.round(39 + 55 * t + 12 * noise) << 16
+                | Math.round(32 + 33 * t) << 8 | Math.round(61 + 61 * t + 10 * noise);
         return 0xff000000 | Math.round(26 + 39 * t + 16 * noise) << 16
                 | Math.round(36 + 55 * t - 9 * noise) << 8 | Math.round(35 + 42 * t + 13 * noise);
     }
@@ -172,14 +212,18 @@ final class NoutCorpus {
         File directory = new File(library, id);
         File[] files = directory.listFiles((dir, name) -> name.matches("[0-9]{2}\\.wav"));
         if (files == null || files.length == 0) throw new IOException("Material files are missing");
+        if (files.length == 1) {
+            NoutCorpus rendered = NoutPlateFile.read(files[0]);
+            if (rendered != null) return rendered;
+        }
         java.util.Arrays.sort(files);
         String[] paths = new String[files.length];
         for (int i = 0; i < paths.length; i++) paths[i] = files[i].getAbsolutePath();
-        String key = sort + "/" + settings.key();
+        String key = "freeze-headroom/" + sort + "/" + settings.key();
         File cached = new File(directory, "analysis-v1.bin");
         NoutCorpus reused = readCache(cached, key, settings);
         if (reused != null) return reused;
-        Object[] pack = analyse(paths, sort, settings.cells, settings.single, settings.perFile, settings.total, settings.rests, settings.legacy, requireAll);
+        Object[] pack = analyse(paths, sort, settings.cells, settings.single, settings.perFile, settings.total, settings.rests, settings.legacy, requireAll, settings.regions);
         if (pack == null) throw new IOException("No audible slices found in supported WAV files");
         NoutCorpus corpus = new NoutCorpus(pack, settings);
         corpus.writeCache(cached, key);
@@ -209,8 +253,8 @@ final class NoutCorpus {
                 if (!(traits[i] >= 0 && traits[i] <= 1)) return null;
             }
             short[] pcm = new short[length], spectra = new short[count * SPECTRAL_FRAMES * 2];
-            for (int i = 0; i < pcm.length; i++) pcm[i] = in.readShort();
-            for (int i = 0; i < spectra.length; i++) spectra[i] = in.readShort();
+            readSamples(in, pcm);
+            readSamples(in, spectra);
             return new NoutCorpus(new Object[]{pcm, index, traits, spectra}, settings);
         } catch (IOException badCache) { return null; }
     }
@@ -225,8 +269,8 @@ final class NoutCorpus {
                 out.writeInt(pcm.length);
                 for (int i = 2; i < index.length; i++) out.writeInt(index[i]);
                 for (float value : traits) out.writeFloat(value);
-                for (short sample : pcm) out.writeShort(sample);
-                for (short sample : spectra) out.writeShort(sample);
+                writeSamples(out, pcm);
+                writeSamples(out, spectra);
             }
             Files.move(staged.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException cacheUnavailable) {
@@ -234,14 +278,37 @@ final class NoutCorpus {
         }
     }
 
-    private static String name(ContentResolver resolver, Uri uri, String fallback) {
+    // Reuse the existing big-endian cache format and transfer long stereo regions in blocks.
+    private static void readSamples(DataInputStream in, short[] samples) throws IOException {
+        byte[] bytes = new byte[32768];
+        java.nio.ShortBuffer view = java.nio.ByteBuffer.wrap(bytes).asShortBuffer();
+        for (int offset = 0; offset < samples.length; offset += view.capacity()) {
+            int count = Math.min(view.capacity(), samples.length - offset);
+            in.readFully(bytes, 0, count * 2);
+            view.position(0);
+            view.get(samples, offset, count);
+        }
+    }
+
+    private static void writeSamples(DataOutputStream out, short[] samples) throws IOException {
+        byte[] bytes = new byte[32768];
+        java.nio.ShortBuffer view = java.nio.ByteBuffer.wrap(bytes).asShortBuffer();
+        for (int offset = 0; offset < samples.length; offset += view.capacity()) {
+            int count = Math.min(view.capacity(), samples.length - offset);
+            view.position(0);
+            view.put(samples, offset, count);
+            out.write(bytes, 0, count * 2);
+        }
+    }
+
+    static String name(ContentResolver resolver, Uri uri, String fallback) {
         try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             return cursor != null && cursor.moveToFirst() && cursor.getString(0) != null
                     ? cursor.getString(0) : fallback;
         }
     }
 
-    private static void copy(ContentResolver resolver, Uri uri, File target) throws IOException {
+    static void copy(ContentResolver resolver, Uri uri, File target) throws IOException {
         try (InputStream in = resolver.openInputStream(uri); FileOutputStream out = new FileOutputStream(target)) {
             if (in == null) throw new IOException("Cannot read selected file");
             byte[] block = new byte[32_768];

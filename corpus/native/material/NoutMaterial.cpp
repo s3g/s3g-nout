@@ -1,3 +1,4 @@
+#include "SpectralHeadroom.h"
 #include "thru_sample_analysis.h"
 #include "thru_spectral.h"
 #include <numeric>
@@ -64,9 +65,10 @@ void freeze(const Audio& audio, std::size_t begin, std::size_t end, std::vector<
     }
     plan.fft(left, true);
     plan.fft(right, true);
+    const float gain = freezeGain(left, right);
     for (std::size_t i = 0; i < Plan::size; ++i) {
-        output.push_back(quantize(1.45f * left[i].real));
-        output.push_back(quantize(1.45f * right[i].real));
+        output.push_back(quantize(gain * left[i].real));
+        output.push_back(quantize(gain * right[i].real));
     }
 }
 
@@ -187,19 +189,49 @@ struct Fragment {
     Segment slice;
 };
 
-std::array<bool, limit> spreadRests(int slots, int rows, int rests) {
-    std::array<bool, limit> silent{};
-    std::array<double, limit> x{}, y{}, distances{};
-    for (int row = 0; row < rows; ++row) {
-        const int first = row * slots / rows;
-        const int width = (row + 1) * slots / rows - first;
-        for (int col = 0; col < width; ++col) {
-            const int cell = first + col;
-            x[cell] = (col + .5 + .15 * std::sin(row * 1.9 + col * 1.3)) / width;
-            y[cell] = 1 - (row + .5 + .17 * std::cos(col * 1.7 + row)) / rows;
-            const auto dx = x[cell] - .46, dy = y[cell] - .58;
-            distances[cell] = -(dx * dx + dy * dy);
+struct Sites {
+    std::array<double, limit> x{}, y{};
+    Sites(int slots, int rows) {
+        for (int row = 0; row < rows; ++row) {
+            const int first = row * slots / rows, width = (row + 1) * slots / rows - first;
+            for (int col = 0; col < width; ++col) {
+                x[first + col] = (col + .5 + .15 * std::sin(row * 1.9 + col * 1.3)) / width;
+                y[first + col] = 1 - (row + .5 + .17 * std::cos(col * 1.7 + row)) / rows;
+            }
         }
+    }
+
+    // Clip the two sites' bisector against the screen and every other Voronoi half-plane.
+    double sharedEdge(int a, int b, int count) const {
+        constexpr double aspect = 16. / 9;
+        const double ax = x[a] * aspect, ay = y[a], bx = x[b] * aspect, by = y[b];
+        const double mx = (ax + bx) * .5, my = (ay + by) * .5;
+        const double dx = by - ay, dy = ax - bx;
+        double lo = -1.e9, hi = 1.e9;
+        auto clip = [&](double coefficient, double bound) {
+            if (coefficient > 1.e-10) hi = std::min(hi, bound / coefficient);
+            else if (coefficient < -1.e-10) lo = std::max(lo, bound / coefficient);
+            else if (bound < -1.e-10) hi = lo;
+        };
+        clip(dx, aspect - mx); clip(-dx, mx);
+        clip(dy, 1 - my); clip(-dy, my);
+        for (int i = 0; i < count && hi > lo; ++i) {
+            if (i == a || i == b) continue;
+            double cx = x[i] * aspect - ax, cy = y[i] - ay;
+            clip(cx * dx + cy * dy, .5 * (cx * cx + cy * cy) - cx * (mx - ax) - cy * (my - ay));
+        }
+        return std::max(0., hi - lo) * std::hypot(dx, dy);
+    }
+};
+
+std::array<bool, limit> spreadRests(int slots, const Sites& sites, int rests) {
+    std::array<bool, limit> silent{};
+    std::array<double, limit> distances{};
+    const auto& x = sites.x;
+    const auto& y = sites.y;
+    for (int cell = 0; cell < slots; ++cell) {
+        const auto dx = x[cell] - .46, dy = y[cell] - .58;
+        distances[cell] = -(dx * dx + dy * dy);
     }
     for (int i = 0; i < rests; ++i) {
         const int site = std::max_element(distances.begin(), distances.begin() + slots) - distances.begin();
@@ -214,11 +246,54 @@ std::array<bool, limit> spreadRests(int slots, int rows, int rests) {
     return silent;
 }
 
-jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int single, int perFile, int total, int rests, bool requireAll) {
+// Minimise timbral distance across shared playable edges, weighted by their length.
+void arrangeSimilar(std::vector<int>& anchors, const Sites& sites, int cellCount,
+                    const std::array<bool, limit>& silent, const std::vector<Fragment>& fragments,
+                    const std::array<double, 15>& scale) {
+    const int n = int(anchors.size());
+    std::vector<int> cells;
+    for (int i = 0; i < cellCount; ++i) if (!silent[i]) cells.push_back(i);
+    std::vector<std::vector<std::pair<int,double>>> edges(n);
+    std::vector<std::vector<double>> cost(fragments.size(), std::vector<double>(fragments.size()));
+    for (int i = 0; i < n; ++i) for (int j = 0; j < i; ++j) {
+        double edge = sites.sharedEdge(cells[i], cells[j], cellCount);
+        if (edge > 1.e-6) {
+            edges[i].push_back({j, edge});
+            edges[j].push_back({i, edge});
+        }
+        int a = anchors[i], b = anchors[j];
+        double distance = 0;
+        for (int d = 0; d < 15; ++d) {
+            double delta = fragments[a].slice.feature[d] - fragments[b].slice.feature[d];
+            distance += scale[d] * delta * delta;
+        }
+        cost[a][b] = cost[b][a] = std::sqrt(distance);
+    }
+    auto change = [&](int i, int j) {
+        double delta = 0;
+        for (const auto& [k, weight] : edges[i]) if (k != j)
+            delta += weight * (cost[anchors[j]][anchors[k]] - cost[anchors[i]][anchors[k]]);
+        return delta;
+    };
+    for (int pass = 0; pass < 12; ++pass) {
+        bool changed = false;
+        for (int i = 0; i < n; ++i) for (int j = 0; j < i; ++j) {
+            if (change(i,j) + change(j,i) >= -1.e-8) continue;
+            std::swap(anchors[i], anchors[j]);
+            changed = true;
+        }
+        if (!changed) break;
+    }
+}
+
+jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int single, int perFile, int total, int rests, bool requireAll, bool regions) {
     const int files = env->GetArrayLength(paths);
     const float seconds = files == 1 ? single : std::min(float(perFile), float(total) / files);
     std::vector<std::string> names;
     std::vector<Fragment> available;
+    s3g_thru_build::AnalysisOptions options;
+    options.regions = regions;
+    if (regions) options.minimumMs = 360;
     for (int file = 0; file < files; ++file) {
         const auto name = static_cast<jstring>(env->GetObjectArrayElement(paths, file));
         if (env->ExceptionCheck() || !name) return nullptr;
@@ -233,7 +308,7 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
                     + " of " + std::to_string(files) + " in filename order");
             continue;
         }
-        for (const auto& chunk : s3g_thru_build::analyse(*source, {}, neverCancel, noProgress)) {
+        for (const auto& chunk : s3g_thru_build::analyse(*source, options, neverCancel, noProgress)) {
             if (chunk.end - chunk.begin >= 2) available.push_back({file, chunk});
         }
     }
@@ -248,6 +323,22 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
     std::vector<jshort> pcm, spectra;
     std::vector<jint> index{count, regionCount};
     std::shared_ptr<Audio> source;
+    // Share the existing 256-second stereo PCM budget. Short regions return their unused share.
+    std::size_t cap = 2 * rate;
+    if (regions) {
+        std::vector<std::size_t> lengths;
+        for (const auto& f : fragments) lengths.push_back(f.slice.end - f.slice.begin);
+        std::sort(lengths.begin(), lengths.end());
+        std::size_t remaining = std::size_t(limit) * 2 * rate;
+        for (std::size_t i = 0; i < lengths.size(); ++i) {
+            cap = remaining / (lengths.size() - i);
+            if (lengths[i] >= cap) break;
+            remaining -= lengths[i];
+        }
+    }
+    std::size_t frames = 0;
+    for (const auto& f : fragments) frames += std::min(cap, f.slice.end - f.slice.begin);
+    pcm.reserve(2 * frames);
     int resident = -1;
     for (const auto& fragment : fragments) {
         if (fragment.file != resident) {
@@ -257,8 +348,7 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
             if (!source) return nullptr;
         }
         const auto begin = fragment.slice.begin;
-        // The working set holds only retained fragments, capped at two seconds per slice.
-        const auto end = std::min(fragment.slice.end, begin + 2 * rate);
+        const auto end = std::min(fragment.slice.end, begin + cap);
         index.push_back(pcm.size() / 2);
         index.push_back(end - begin);
         for (auto n = begin; n < end; ++n) {
@@ -272,6 +362,7 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
     std::vector<Traits> traits;
     for (int i = 0; i < count; ++i) {
         traits.push_back(describe(fragments[i].slice, i));
+        if (regions) traits.back()[3] = float(index[3 + i * 2]);
         for (int d = 0; d < 15; ++d) mean[d] += fragments[i].slice.feature[d] / double(count);
     }
     for (const auto& fragment : fragments) {
@@ -287,7 +378,8 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
 
     const auto relative = normalize(traits);
     const int rows = std::max(1, int(std::lround(std::sqrt(regionCount * .55))));
-    const auto silent = spreadRests(regionCount, rows, restCount);
+    const Sites sites(regionCount, rows);
+    const auto silent = spreadRests(regionCount, sites, restCount);
     std::vector<int> anchors;
     for (int i = 0; i < playable; ++i) anchors.push_back((2 * i + 1) * count / (2 * playable));
     const auto comparing = [&](int d, bool desc = false) {
@@ -296,7 +388,7 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
             return x == y ? a < b : desc ? x > y : x < y;
         };
     };
-    if (sort == 0) {
+    if (sort == 0 || sort == 4) {
         std::sort(anchors.begin(), anchors.end(), comparing(0, true));
         int first = 0;
         for (int row = 0; row < rows; ++row) {
@@ -307,6 +399,8 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
             first = last;
         }
     } else std::sort(anchors.begin(), anchors.end(), comparing(sort + 1));
+
+    if (sort == 4) arrangeSimilar(anchors, sites, regionCount, silent, fragments, scale);
 
     std::vector<int> neighbors(count);
     int next = 0;
@@ -336,18 +430,169 @@ jobjectArray expanded(JNIEnv* env, jobjectArray paths, int sort, int cells, int 
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_s3g_midixy_NoutCorpus_analyse(JNIEnv* env, jclass, jobjectArray paths, jint sort,
-                                         jint cells, jint single, jint perFile, jint total, jint rests, jboolean oldLayout, jboolean requireAll) {
+                                         jint cells, jint single, jint perFile, jint total, jint rests, jboolean oldLayout, jboolean requireAll, jboolean regions) {
     const int count = env->GetArrayLength(paths);
     if (count < 1 || count > 32) return nullptr;
     try {
         if (oldLayout) return legacy(env, paths, sort);
         const int slots = std::clamp(int(cells), 1, limit);
-        return expanded(env, paths, std::clamp(int(sort), 0, 3), slots,
+        return expanded(env, paths, std::clamp(int(sort), 0, 4), slots,
                         std::clamp(int(single), 1, 120), std::clamp(int(perFile), 1, 120),
-                        std::clamp(int(total), 32, 600), std::clamp(int(rests), -1, slots - 1), requireAll);
+                        std::clamp(int(total), 32, 600), std::clamp(int(rests), -1, slots - 1), requireAll, regions);
     } catch (const std::exception& error) {
         const auto type = env->FindClass("java/io/IOException");
         if (type) env->ThrowNew(type, error.what());
         return nullptr;
     }
+}
+
+#include "PlateResynth.h"
+#include "PlateConvolve.h"
+#include "PlateGenerate.h"
+
+namespace {
+Audio plateAudio(JNIEnv* env, jshortArray samples, int start, int length) {
+    if (!samples || start < 0 || length < 1 || start > env->GetArrayLength(samples)/2 - length)
+        throw std::runtime_error("Invalid plate boundaries");
+    Audio audio;
+    audio.rate = rate;
+    audio.left.resize(length);
+    audio.right.resize(length);
+    std::array<jshort, 8192> block{};
+    for (int i = 0; i < length;) {
+        int take = std::min(length-i, int(block.size()/2));
+        env->GetShortArrayRegion(samples, 2*(start+i), 2*take, block.data());
+        for (int j=0; j<take; ++j) {
+            audio.left[i+j] = block[2*j] / 32768.f;
+            audio.right[i+j] = block[2*j+1] / 32768.f;
+        }
+        i += take;
+    }
+    return audio;
+}
+void plateError(JNIEnv* env, const char* error) {
+    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/io/IOException"), error);
+}
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_s3g_midixy_NoutTransform_learn(JNIEnv* env, jobject self, jshortArray pcm, jintArray spans, jintArray marks) {
+    try {
+        const int count = env->GetArrayLength(spans)/2;
+        if (count < 1 || count > slab_generate::maxExamples) throw std::runtime_error("Choose one to six source plates");
+        std::array<jint,2*slab_generate::maxExamples> bounds{};
+        env->GetIntArrayRegion(spans,0,2*count,bounds.data());
+        const int marksPerPlate = env->GetArrayLength(marks)/count;
+        if (marksPerPlate != 8 || env->GetArrayLength(marks) != marksPerPlate*count)
+            throw std::runtime_error("Invalid learning landmarks");
+        std::array<jint,8*slab_generate::maxExamples> landmarks{};
+        env->GetIntArrayRegion(marks,0,marksPerPlate*count,landmarks.data());
+        auto flag = env->GetFieldID(env->GetObjectClass(self), "cancelled", "Z");
+        if (!flag || env->ExceptionCheck()) return nullptr;
+        const auto cancelled = [&] { return bool(env->GetBooleanField(self, flag)); };
+        slab_generate::Training training(count);
+        for (int i=0;i<count;++i) {
+            if (cancelled()) throw std::runtime_error("Render cancelled");
+            if (bounds[2*i+1]>rate*32) throw std::runtime_error("A learning plate exceeds 32 seconds");
+            training.add(plateAudio(env,pcm,bounds[2*i],bounds[2*i+1]),i,
+                         landmarks.data()+i*marksPerPlate,marksPerPlate);
+        }
+        auto model=training.fit(cancelled);
+        auto result=env->NewFloatArray(model.size());
+        if (result) env->SetFloatArrayRegion(result,0,model.size(),model.data());
+        return result;
+    } catch (const std::exception& error) { plateError(env,error.what()); return nullptr; }
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_s3g_midixy_NoutTransform_render(JNIEnv* env, jobject self, jshortArray pcm,
+        jint start, jint length, jint mode, jint frames, jfloat blur, jint partials,
+        jshortArray impulse, jint irFrames, jboolean tail, jint motionStart, jint motionLength,
+        jint seed, jfloatArray dictionary, jint contour) {
+    try {
+        if (frames < 1 || frames > rate*32 || length > rate*32 || mode < 0 || mode > 4)
+            throw std::runtime_error("Plate exceeds the 32-second render limit");
+        auto flag = env->GetFieldID(env->GetObjectClass(self), "cancelled", "Z");
+        if (!flag) return nullptr;
+        const auto cancelled = [&] { return bool(env->GetBooleanField(self, flag)); };
+        Audio source = plateAudio(env, pcm, start, length), output;
+        bool ok;
+        if (mode == 3) {
+            if (motionLength > rate*32) throw std::runtime_error("A motion plate exceeds 32 seconds");
+            if (motionStart == start && motionLength == length) {
+                ok = slab_generate::breed(source,source,output,seed,cancelled);
+            } else {
+                auto motion = plateAudio(env,pcm,motionStart,motionLength);
+                ok = slab_generate::breed(source,motion,output,seed,cancelled);
+            }
+        } else if (mode == 4) {
+            if (!dictionary) throw std::runtime_error("Select source plates to learn");
+            std::vector<float> model(env->GetArrayLength(dictionary));
+            env->GetFloatArrayRegion(dictionary,0,model.size(),model.data());
+            if (env->ExceptionCheck()) return nullptr;
+            ok = slab_generate::perform(model,output,frames,seed,contour,cancelled);
+        } else if (mode == 2) {
+            if (irFrames < 1 || irFrames > rate*2)
+                throw std::runtime_error("Invalid impulse duration");
+            auto ir = plateAudio(env, impulse, 0, irFrames);
+            ok = s3g_thru_synth::convolvePlate(source, ir, output, tail, cancelled);
+        } else {
+            ok = s3g_thru_synth::renderPlate(source, output, frames, mode == 1,
+                    std::clamp(int(partials),1,64), std::clamp(float(blur),0.f,1.f), cancelled);
+        }
+        if (!ok) throw std::runtime_error("Render cancelled");
+        if (output.left.size() != std::size_t(frames)) throw std::runtime_error("Unexpected render length");
+        auto result = env->NewFloatArray(2 * frames);
+        if (!result) return nullptr;
+        std::array<float, 8192> block{};
+        for (int i=0; i<frames;) {
+            int take = std::min(frames-i, int(block.size()/2));
+            for (int j=0; j<take; ++j) {
+                block[2*j] = output.left[i+j];
+                block[2*j+1] = output.right[i+j];
+            }
+            env->SetFloatArrayRegion(result,2*i,2*take,block.data());
+            i += take;
+        }
+        return result;
+    } catch (const std::exception& error) { plateError(env, error.what()); return nullptr; }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_s3g_midixy_NoutTransform_measure(JNIEnv* env, jclass, jshortArray pcm, jint start,
+        jint length, jfloatArray descriptors, jshortArray spectra, jint fragment) {
+    try {
+        Audio audio = plateAudio(env, pcm, start, length);
+        audio.slices.count = 1;
+        audio.slices.points[1] = 1;
+        auto segments = s3g_thru_build::analyse(audio, {}, neverCancel, noProgress);
+        Segment silent;
+        silent.feature[14] = -180;
+        const auto& features = segments.empty() ? silent.feature : segments.front().feature;
+        env->SetFloatArrayRegion(descriptors, 15*fragment, 15, features.data());
+        std::vector<jshort> frozen;
+        freeze(audio,0,length,frozen);
+        env->SetShortArrayRegion(spectra, int(frozen.size())*fragment, int(frozen.size()), frozen.data());
+    } catch (const std::exception& error) { plateError(env, error.what()); }
+}
+
+extern "C" JNIEXPORT jshortArray JNICALL
+Java_com_s3g_midixy_NoutTransform_loadImpulse(JNIEnv* env, jclass, jstring file) {
+    try {
+        const auto path = env->GetStringUTFChars(file,nullptr);
+        if (!path) return nullptr;
+        std::string filename(path);
+        env->ReleaseStringUTFChars(file,path);
+        auto audio = s3g_thru_synth::loadSource(filename.c_str(),false,rate,neverCancel,"sgSo",2);
+        if (!audio) throw std::runtime_error("Choose a mono or stereo PCM or float WAV");
+        std::vector<jshort> pcm;
+        pcm.reserve(2*audio->left.size());
+        for (std::size_t i=0; i<audio->left.size(); ++i) {
+            pcm.push_back(quantize(audio->left[i]));
+            pcm.push_back(quantize(audio->right[i]));
+        }
+        auto result = env->NewShortArray(pcm.size());
+        if (result) env->SetShortArrayRegion(result,0,pcm.size(),pcm.data());
+        return result;
+    } catch (const std::exception& error) { plateError(env, error.what()); return nullptr; }
 }

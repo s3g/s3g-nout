@@ -67,48 +67,47 @@ final class RoutMixerControl extends View {
             float top = railTop(), bottom = railBottom(), y = bottom - (bottom - top) * fraction;
             for (int tick = 0; tick <= 10; tick++) {
                 float mark = top + (bottom - top) * tick / 10f;
-                float length = dp(tick % 5 == 0 ? 11 : 7);
+                float reach = dp(tick % 5 == 0 ? 11 : 5.5f);
                 paint.setColor(PanelStyle.LINE);
-                paint.setStrokeWidth(dp(1));
-                canvas.drawLine(center - dp(13) - length, mark, center - dp(13), mark, paint);
-                canvas.drawLine(center + dp(13), mark, center + dp(13) + length, mark, paint);
+                paint.setStrokeWidth(dp(.7f));
+                canvas.drawLine(center - reach, mark, center + reach, mark, paint);
             }
             paint.setColor(PanelStyle.LINE);
-            canvas.drawRect(center - dp(2), top, center + dp(2), bottom, paint);
+            canvas.drawRect(center - dp(.55f), top, center + dp(.55f), bottom, paint);
             paint.setColor(PanelStyle.ACCENT);
-            canvas.drawRect(center - dp(2), y, center + dp(2), bottom, paint);
+            canvas.drawRect(center - dp(.7f), y, center + dp(.7f), bottom, paint);
             paint.setColor(isPressed() || isFocused() ? PanelStyle.ACCENT : PanelStyle.TEXT);
-            canvas.drawRect(center - dp(12), y - dp(4), center + dp(12), y + dp(4), paint);
+            canvas.drawRect(center - dp(11), y - dp(1.25f), center + dp(11), y + dp(1.25f), paint);
             if (modulated && !automated) {
                 float mark = bottom - (bottom - top) * live;
                 paint.setColor(PanelStyle.MODULATION);
-                canvas.drawRect(center + dp(15), mark - dp(2), center + dp(26), mark + dp(2), paint);
+                canvas.drawRect(center + dp(13), mark - dp(1), center + dp(20), mark + dp(1), paint);
             }
         } else {
             float radius = Math.max(dp(6), Math.min(getWidth() * .30f, (getHeight() - dp(44)) * .44f));
             float y = (getHeight() + dp(3)) * .5f;
             dial.set(center - radius, y - radius, center + radius, y + radius);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(2));
+            paint.setStrokeWidth(dp(.85f));
             paint.setColor(PanelStyle.LINE);
             canvas.drawArc(dial, ARC_START, ARC_SWEEP, false, paint);
             paint.setColor(PanelStyle.ACCENT);
+            paint.setStrokeWidth(dp(1.25f));
             float base = bipolar ? .5f : 0;
             canvas.drawArc(dial, ARC_START + Math.min(fraction, base) * ARC_SWEEP,
                     Math.abs(fraction - base) * ARC_SWEEP, false, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(PanelStyle.ACTIVE_PANEL);
-            canvas.drawCircle(center, y, radius * .75f, paint);
             float angle = (float) Math.toRadians(ARC_START + fraction * ARC_SWEEP);
             float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
             paint.setColor(isPressed() || isFocused() ? PanelStyle.ACCENT : PanelStyle.TEXT);
-            paint.setStrokeWidth(dp(2));
-            canvas.drawLine(center + dx * radius * .32f, y + dy * radius * .32f,
-                    center + dx * radius * .68f, y + dy * radius * .68f, paint);
+            paint.setStrokeWidth(dp(1.35f));
+            canvas.drawLine(center + dx * radius * .36f, y + dy * radius * .36f,
+                    center + dx * radius * .85f, y + dy * radius * .85f, paint);
             if (modulated && !automated) {
                 paint.setColor(PanelStyle.MODULATION);
+                paint.setStrokeWidth(dp(2.5f));
                 canvas.drawArc(dial, ARC_START + live * ARC_SWEEP - 4f, 8f, false, paint);
             }
+            paint.setStyle(Paint.Style.FILL);
         }
     }
 

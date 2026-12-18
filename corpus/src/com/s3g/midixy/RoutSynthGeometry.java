@@ -175,6 +175,31 @@ final class RoutSynthGeometry {
         return closest;
     }
 
+    // Amount increases from zero inside the plate to one half on its weighted bisector.
+    // The closest competing site wins, including rests. Never blend across a rest plate.
+    static int crossingCell(int crossing) { return (crossing >>> 10) - 1; }
+    static float crossingShare(int crossing) { return (crossing & 1023) * .001f; }
+
+    int crossing(int cell, float px, float py) {
+        if (corpus == null || !corpus.populated(cell)) return 0;
+        float home = distance(cell, px, py) - power[cell];
+        float next = Float.POSITIVE_INFINITY;
+        int other = -1;
+        for (int i = 0; i < size; i++) {
+            int c = cells[i];
+            if (c == cell) continue;
+            float score = distance(c, px, py) - power[c];
+            if (score < next) { next = score; other = c; }
+        }
+        if (!corpus.populated(other)) return 0;
+        float d2 = distance(cell, siteX[other], siteY[other]);
+        if (d2 < .000001f || next < home - .000001f) return 0;
+        float t = 1 - Math.max(0, next - home) / (.48f * d2);
+        if (t <= 0) return 0;
+        int amount = Math.round(500 * t * t * (3 - 2*t));
+        return amount == 0 ? 0 : ((other + 1) << 10) | amount;
+    }
+
     void move(RoutSynth synth, int cell, float px, float py) {
         update(synth);
         if (!contains(cell)) return;

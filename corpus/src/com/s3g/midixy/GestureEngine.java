@@ -201,6 +201,7 @@ final class GestureEngine {
         boolean capturing;
         boolean overriding;
         boolean playing;
+        boolean transportHeld; // Enabled for this scene, temporarily stopped by transport.
         boolean gate;
         long touchStart;
         long playStart;
@@ -217,6 +218,9 @@ final class GestureEngine {
         RoutSynth.Key playingKey;
         long keyCycle, pathCycle;
         int pathArticulation;
+        NoutCorpus crossingCorpus;
+        int crossingHome, crossingEdit, crossingContact;
+        float crossingX, crossingY;
 
         int articulation() { return keyNote == RoutSynth.REST && playingKey == null ? 0 : keyPress; }
         void articulateKey() { keyPress = keyPress % 1023 + 1; }
@@ -437,6 +441,7 @@ final class GestureEngine {
             lane.recordedBpm = keyCaptureBpm;
             lane.pivotX = pivot(lane.path, true);
             lane.pivotY = pivot(lane.path, false);
+            lane.transportHeld = false;
             lane.playing = play;
             anchor(lane, time, 0);
             updatePlayback(lane, time);
@@ -561,6 +566,7 @@ final class GestureEngine {
 
     void toggle(Lane lane, long time) {
         if (lane.duration == 0) return;
+        lane.transportHeld = false;
         if (lane.scrubPointer >= 0) {
             lane.playing = !lane.playing;
             return;
@@ -583,6 +589,7 @@ final class GestureEngine {
         if (lane.pointer >= 0 && !lane.overriding) return;
         boolean keepFinger = lane.overriding;
         lane.scrubPointer = -1;
+        lane.transportHeld = false;
         lane.playing = false;
         lane.percussionContact.cancel();
         lane.duration = 0;
@@ -613,6 +620,51 @@ final class GestureEngine {
             if (lane.duration > 0) clear(lane);
         }
         for (GestureGroupMotion motion : groupMotions) motion.load(null, 0);
+    }
+
+    private void holdPath(Lane lane, long time) {
+        if (!lane.playing) return;
+        toggle(lane, time);
+        lane.transportHeld = true;
+    }
+
+    static boolean anyPathPlaying(GestureEngine[] banks) {
+        for (GestureEngine bank : banks) {
+            for (Lane lane : bank.lanes) if (lane.playing) return true;
+        }
+        return false;
+    }
+
+    static boolean anyPathHeld(GestureEngine[] banks) {
+        for (GestureEngine bank : banks) {
+            for (Lane lane : bank.lanes) if (lane.transportHeld) return true;
+        }
+        return false;
+    }
+
+    // An explicit Play from an idle instrument can start all paths. Resuming a
+    // paused transport only starts the paths enabled in its current scene.
+    static boolean togglePathTransport(GestureEngine[] banks, boolean wasPaused, long time) {
+        boolean pause = anyPathPlaying(banks);
+        boolean startAll = !pause && !wasPaused && !anyPathHeld(banks);
+        for (GestureEngine bank : banks) {
+            if (!pause) bank.resumeHeldMotion(time);
+            for (Lane lane : bank.lanes) {
+                if (pause) bank.holdPath(lane, time);
+                else if (startAll || lane.transportHeld) bank.toggle(lane, time);
+            }
+        }
+        return pause;
+    }
+
+    private void resumeHeldMotion(long time) {
+        for (GestureGroupMotion motion : groupMotions) motion.resumeTransport(time);
+        updateGroupPlayback(time);
+        for (Lane lane : lanes) {
+            lane.controls.resumeTransport(time);
+            lane.translation.resumeTransport(time);
+            updateLaneTransform(lane, time);
+        }
     }
 
     static final class PausedLoops {
@@ -646,7 +698,7 @@ final class GestureEngine {
             if ((paused.shape & bit) != 0 && !lane.controls.playing) lane.controls.toggle(time);
             if ((paused.xy & bit) != 0 && !lane.translation.playing) lane.translation.toggle(time);
             updateLaneTransform(lane, time);
-            if ((paused.paths & bit) != 0 && !lane.playing) toggle(lane, time);
+            if ((paused.paths & bit) != 0 && lane.transportHeld) toggle(lane, time);
         }
         if (synth != null) synth.resumeClip(time);
     }
@@ -658,13 +710,13 @@ final class GestureEngine {
         for (GestureGroupMotion motion : groupMotions) motion.pause(time);
         for (Lane lane : lanes) {
             lane.controls.finish(time, false);
-            if (lane.controls.playing) lane.controls.toggle(time);
+            lane.controls.holdTransport(time);
             lane.translation.finish(time, false);
-            if (lane.translation.playing) lane.translation.toggle(time);
+            lane.translation.holdTransport(time);
             updateControlTransform(lane);
             endScrub(lane, time);
             if (lane.pointer >= 0) end(lane, time, false);
-            if (lane.playing) toggle(lane, time);
+            holdPath(lane, time);
             lane.clearLiveOffset();
         }
     }
@@ -896,6 +948,32 @@ final class GestureEngine {
         if (lane.keyNote != RoutSynth.REST) return lane.keyNote;
         if (lane.playingKey != null) return lane.playingKey.note;
         return gridPlaysSynth(lane) ? lane.gridNote : synth.drift.noteAt(lane.index, lane.current.x, lane.current.y, synth);
+    }
+
+    int drawCrossing(Lane lane, int cell) {
+        return drawCrossing(lane, cell, false);
+    }
+
+    int drawCrossing(Lane lane, int cell, boolean measureEdge) {
+        if ((!synth.blendCrossings && !measureEdge) || !lane.gate || synth.corpus == null || !synth.corpus.populated(cell)
+                || lane.keyNote != RoutSynth.REST || lane.playingKey != null
+                || (lane.pointer < 0 && lane.keys != null) || gridPlaysSynth(lane)) {
+            lane.crossingCorpus = null;
+            return 0;
+        }
+        // Drift pins a stationary contact. Its mix should stay pinned with it until the drawing moves again.
+        float x = lane.current.x, y = lane.current.y;
+        if (lane.crossingCorpus != synth.corpus || lane.crossingHome != cell || lane.crossingX != x
+                || lane.crossingY != y || lane.crossingEdit != synth.geometryRevision) {
+            synth.geometry.updateSites(synth);
+            lane.crossingCorpus = synth.corpus;
+            lane.crossingX = x;
+            lane.crossingY = y;
+            lane.crossingHome = cell;
+            lane.crossingEdit = synth.geometryRevision;
+            lane.crossingContact = synth.geometry.crossing(cell, x, y);
+        }
+        return lane.crossingContact;
     }
 
     int synthVelocity(Lane lane) {
@@ -1414,7 +1492,7 @@ final class GestureEngine {
     Take snapshot(Lane lane) {
         if (lane.duration == 0) return null;
         return new Take(lane.path, lane.duration, lane.speed, lane.direction, lane.retrigger,
-                lane.placement, lane.playing, lane.controls.snapshot(), lane.translation.snapshot(),
+                lane.placement, lane.playing || lane.transportHeld, lane.controls.snapshot(), lane.translation.snapshot(),
                 lane.groupPose, lane.group, lane.recordedBpm, lane.keys);
     }
 
@@ -1422,8 +1500,10 @@ final class GestureEngine {
         int group = lane.group;
         GroupBlend blend = group == NO_GROUP ? null : groupBlends[group];
         boolean playing = lane.duration > 0 ? lane.playing : take.playing;
+        boolean held = lane.duration > 0 && lane.transportHeld;
         clear(lane);
         restoreTake(lane, take, time, 0, playing, group);
+        lane.transportHeld = held;
         if (group != NO_GROUP) setLoadedBlend(group, blend);
         updatePlayback(lane, time);
     }

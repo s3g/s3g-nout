@@ -22,6 +22,7 @@ import android.widget.TextView;
 
 final class PanelStyle {
     static final int BACK = 0xff131614, PANEL = 0xff1d231e, LINE = 0xff3a453b;
+    static final int MIX_STRIP = 0xff181c19;
     static final int TEXT = 0xffeaf0e5, DIM = 0xffa4b1a5, ACCENT = 0xffd8f1a6;
     static final int ACTIVE_PANEL = 0xff2f3d2f, MODULATION = 0xff8ee6ce;
     private static Typeface regular, medium;
@@ -244,6 +245,14 @@ final class PanelStyle {
 
     private static ColorStateList colors(int ink) {
         return new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}}, new int[]{DIM, ink});
+    }
+
+    static Drawable mixerStripFace(Context context, boolean outputOrSelectedBank) {
+        LayerDrawable face = new LayerDrawable(new Drawable[]{
+                new ColorDrawable(outputOrSelectedBank ? PANEL : MIX_STRIP), new ColorDrawable(LINE)});
+        face.setLayerGravity(1, Gravity.LEFT | Gravity.FILL_VERTICAL);
+        face.setLayerWidth(1, Math.max(1, Math.round(.65f * context.getResources().getDisplayMetrics().density)));
+        return face;
     }
 
     private static Drawable tabSurface(int face, int rule, int height) {

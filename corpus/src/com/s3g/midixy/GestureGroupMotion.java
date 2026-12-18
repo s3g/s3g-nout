@@ -112,7 +112,15 @@ final class GestureGroupMotion {
 
     void pause(long time) {
         finish(time, false);
-        if (playing()) toggle(time);
+        translation.holdTransport(time);
+        shape.holdTransport(time);
+        refreshPose();
+    }
+
+    void resumeTransport(long time) {
+        translation.resumeTransport(time);
+        shape.resumeTransport(time);
+        refreshPose();
     }
 
     void load(State state, long time) {

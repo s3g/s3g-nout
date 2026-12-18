@@ -16,7 +16,7 @@ final class GestureScenes {
     private static final int MIXER_EQ_VERSION = 26, EQ_FREQUENCY_VERSION = 27;
     private static final int MODULATION_VERSION = 28, SYNTH_EFFECT_VERSION = 29, ATTACK_CURVE_VERSION = 30;
     private static final int BANK_MUTE_VERSION = 31, MATERIAL_VERSION = 32, EXTENDED_MATERIAL = 33, DISTRIBUTED_RESTS = 34, CLIP_SLEW = 35;
-    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40, TRAVELLING_PLATES = 41, FOUR_CLIPS = 42;
+    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40, TRAVELLING_PLATES = 41, FOUR_CLIPS = 42, SOUND_ASSIGNMENTS = 43, REGION_FIELDS = 44, ENGINE_TRAVEL = 45, PLATE_SCREEN = 46, SIEVE_LAYOUT = 47, VORONOI_SCREEN = 48, FILTER_SCREEN = 49, PLATE_ENGINES = 50, ENGINE_DETAIL = 51;
     private static final int MAX_SAMPLES = GestureEngine.MAX_CAPTURE_MS / 8 + 2;
 
     static final class Scene {
@@ -183,14 +183,54 @@ final class GestureScenes {
         }
     }
 
+    private static boolean usesEngineDetail(RoutSynth material) {
+        for (NoutSamplePatch[] mode : material.samplePatches) for (NoutSamplePatch p : mode) {
+            if (p.values[NoutSamplePatch.MOTION_PATH] > 3 || p.values[NoutSamplePatch.PACKET] > 1) return true;
+            for (int i = NoutSamplePatch.PLATE_PARAMETERS; i < NoutSamplePatch.PARAMETERS; i++)
+                if (p.values[i] != NoutSamplePatch.CONTROLS[i].initial) return true;
+        }
+        for (NoutParameterClip clip : material.clips.slots) for (int key : clip.lanes.keySet()) {
+            if (key >= NoutParameterClip.MIX_BASE) continue;
+            int id = NoutParameterClip.controlOf(key);
+            if (id >= NoutSamplePatch.PLATE_PARAMETERS || id == NoutSamplePatch.MOTION_PATH || id == NoutSamplePatch.PACKET)
+                return true;
+        }
+        return false;
+    }
+
+    private static int plateStride(int version) {
+        return version >= ENGINE_DETAIL ? NoutSamplePatch.PARAMETERS
+                : version >= PLATE_ENGINES ? NoutSamplePatch.PLATE_PARAMETERS : NoutSamplePatch.TRAVEL_PARAMETERS;
+    }
+
+    private static boolean usesPlateControls(RoutSynth material) {
+        for (NoutSamplePatch[] mode : material.samplePatches) for (NoutSamplePatch patch : mode) {
+            if (patch.engine.ordinal() > NoutSamplePatch.Engine.MORPH.ordinal()) return true;
+            for (int i = NoutSamplePatch.TRAVEL_PARAMETERS; i < NoutSamplePatch.PARAMETERS; i++)
+                if (patch.values[i] != NoutSamplePatch.CONTROLS[i].initial) return true;
+        }
+        for (NoutParameterClip clip : material.clips.slots) for (int key : clip.lanes.keySet())
+            if (key < NoutParameterClip.MIX_BASE && NoutParameterClip.controlOf(key) >= NoutSamplePatch.TRAVEL_PARAMETERS) return true;
+        return false;
+    }
+
     static void write(DataOutputStream out, Scene scene) throws IOException {
         out.writeInt(MAGIC);
         Scene[] banks = scene.banks == null ? new Scene[] {scene} : scene.banks;
         int version = scene.phrase.setting() == 0 ? CORPUS_ENVELOPES : PHRASE_VERSION;
         for (Scene bank : banks) {
             if (bank.synth == null) continue;
-            version = TRAVELLING_PLATES;
-            if (bank.synth.clips.needsFourSlotFormat()) { version = FOUR_CLIPS; break; }
+            SlabScreen screen = bank.synth.screen;
+            if (usesEngineDetail(bank.synth)) {
+                version = ENGINE_DETAIL;
+                break;
+            }
+            if (usesPlateControls(bank.synth) || screen.extended()) {
+                version = PLATE_ENGINES;
+                continue;
+            }
+            if (screen.hasResponseSettings()) version = Math.max(version, FILTER_SCREEN);
+            version = Math.max(version, screen.atDefault() ? ENGINE_TRAVEL : VORONOI_SCREEN);
         }
 
         out.writeInt(version);
@@ -265,13 +305,21 @@ final class GestureScenes {
             RoutSynth material = scene.synth;
             out.writeBoolean(material.spectralMode);
             out.writeByte(material.migratedSpectralPaths);
+            if (version >= SOUND_ASSIGNMENTS) {
+                out.writeByte(material.assignedSounds[0]);
+                out.writeByte(material.assignedSounds[1]);
+            }
             out.writeUTF(material.materialId);
             out.writeUTF(material.materialName);
             out.writeByte(material.materialSort);
             for (NoutSamplePatch[] mode : material.samplePatches) {
-                for (NoutSamplePatch patch : mode) patch.write(out);
+                for (NoutSamplePatch patch : mode) patch.write(out, plateStride(version));
             }
-            material.clips.write(out, version >= FOUR_CLIPS);
+            material.clips.write(out, version >= FOUR_CLIPS, plateStride(version));
+            if (version >= REGION_FIELDS) {
+                out.writeBoolean(material.blendCrossings);
+                out.writeBoolean(material.analysis.regions);
+            }
             material.analysis.write(out);
             for (int cell = RoutSynth.LEGACY_FIELD_CELLS; cell < RoutSynth.FIELD_CELLS; cell++) {
                 out.writeFloat(material.cellX[cell]);
@@ -279,13 +327,17 @@ final class GestureScenes {
                 out.writeByte(material.cellSize[cell]);
             }
             if (version >= PLATE_DRIFT) material.drift.write(out);
+            if (version >= PLATE_SCREEN) material.screen.write(out);
+            if (version >= VORONOI_SCREEN) material.screen.writeLayout(out);
+            if (version >= FILTER_SCREEN) material.screen.writeResponse(out);
+            if (version >= PLATE_ENGINES) material.screen.writeShape(out);
         }
     }
 
     static Scene read(DataInputStream in) throws IOException {
         if (in.readInt() != MAGIC) throw new IOException("Unsupported scene format");
         int version = in.readInt();
-        if (version < 1 || version > FOUR_CLIPS) {
+        if (version < 1 || version > ENGINE_DETAIL) {
             throw new IOException("Unsupported scene format");
         }
         Scene result;
@@ -421,10 +473,14 @@ final class GestureScenes {
                 synth.spectralMode = mode;
                 synth.migratedSpectralPaths = bounded(in.readUnsignedByte(), 0, (1 << GestureEngine.LANES) - 1);
             }
+            if (version >= SOUND_ASSIGNMENTS)
+                for (int i = 0; i < 2; i++) synth.assignedSounds[i] = bounded(in.readUnsignedByte(), 0, (1 << GestureEngine.LANES) - 1);
             synth.materialId = in.readUTF();
             synth.materialName = in.readUTF();
-            synth.materialSort = bounded(in.readUnsignedByte(), 0, NoutCorpus.SORT.length - 1);
-            int parameters = version >= CORPUS_ENVELOPES ? NoutSamplePatch.PARAMETERS
+            synth.materialSort = bounded(in.readUnsignedByte(), 0, version >= REGION_FIELDS ? NoutCorpus.SORT.length - 1 : 3);
+            int parameters = version >= PLATE_ENGINES ? plateStride(version)
+                    : version >= ENGINE_TRAVEL ? NoutSamplePatch.TRAVEL_PARAMETERS
+                    : version >= CORPUS_ENVELOPES ? NoutSamplePatch.ENVELOPE_PARAMETERS
                     : version >= CELL_TRANSITIONS ? NoutSamplePatch.CELL_FADE_PARAMETERS
                     : version >= ENGINE_DOMAINS ? NoutSamplePatch.DOMAIN_PARAMETERS
                     : version >= EXTENDED_MATERIAL ? NoutSamplePatch.EXTENDED_PARAMETERS : NoutSamplePatch.LEGACY_PARAMETERS;
@@ -435,12 +491,20 @@ final class GestureScenes {
             }
             if (version < ENGINE_DOMAINS) synth.migrateSamplePatches(mode, patches[0], patches[1]);
             synth.clips.read(in, parameters, version >= CLIP_SLEW, version >= ENGINE_DOMAINS, version >= FOUR_CLIPS);
+            if (version < SOUND_ASSIGNMENTS) synth.inferLegacyAssignments();
             if (version >= EXTENDED_MATERIAL) {
-                synth.analysis = NoutAnalysis.read(in, version >= DISTRIBUTED_RESTS);
+                synth.blendCrossings = version >= REGION_FIELDS && in.readBoolean();
+                boolean regions = version >= REGION_FIELDS && in.readBoolean();
+                synth.analysis = NoutAnalysis.read(in, version >= DISTRIBUTED_RESTS, regions);
                 for (int cell = RoutSynth.LEGACY_FIELD_CELLS; cell < RoutSynth.FIELD_CELLS; cell++) {
                     readSite(in, synth, cell);
                 }
                 if (version >= PLATE_DRIFT) synth.drift.read(in);
+                if (version >= PLATE_SCREEN) synth.screen.read(in);
+                if (version >= VORONOI_SCREEN) synth.screen.readLayout(in);
+                else if (version == SIEVE_LAYOUT) synth.screen.readLegacyLayout(in);
+                if (version >= FILTER_SCREEN) synth.screen.readResponse(in);
+                if (version >= PLATE_ENGINES) synth.screen.readShape(in);
             } else {
                 synth.analysis = NoutAnalysis.LEGACY;
                 for (int i = 0; i < 4; i++) {

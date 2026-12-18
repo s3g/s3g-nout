@@ -43,14 +43,14 @@ for artifact in api provider shared aidl; do
 done
 "$build_tools/aidl" -o"$stage/generated" "$app_dir/src/aidl/com/s3g/midixy/IRoutUsbMidi.aidl"
 javac --release 8 -encoding UTF-8 -classpath "$classpath" -d "$stage/classes" \
-    "$app_dir"/src/com/s3g/midixy/*.java "$app_dir"/src/thor/com/s3g/midixy/*.java \
+    "$app_dir"/src/com/s3g/finder/*.java "$app_dir"/src/com/s3g/midixy/*.java "$app_dir"/src/thor/com/s3g/midixy/*.java \
     "$stage"/generated/com/s3g/midixy/*.java
 jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$build_tools/d8" --min-api 26 --lib "$android_jar" --output "$stage/dex" "$stage/classes.jar" "${libraries[@]}"
 "$build_tools/aapt2" compile --dir "$app_dir/res" -o "$stage/resources.zip"
 "$build_tools/aapt2" link --auto-add-overlay -R "$stage/resources.zip" --manifest "$app_dir/AndroidManifest.xml" \
     -A "$stage/assets" -I "$android_jar" --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 73 --version-name 0.15.0-test.11 -o "$stage/nout.apk"
+    --version-code 92 --version-name 0.15.0-test.30 -o "$stage/nout.apk"
 zip -q -j "$stage/nout.apk" "$stage/dex/classes.dex"
 (cd "$stage" && zip -q nout.apk lib/arm64-v8a/*.so)
 "$build_tools/zipalign" -f -p 4 "$stage/nout.apk" "$stage/aligned.apk"
@@ -59,7 +59,7 @@ if [[ ! -f "$key" ]]; then
     print -u2 "Set NOUT_DEBUG_KEYSTORE to the NOUT Thor signing key."
     exit 1
 fi
-apk="$build_dir/s3g-slab-0.15.0-test.11.apk"
+apk="$build_dir/s3g-slab-0.15.0-test.30.apk"
 "$build_tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
     --out "$apk" "$stage/aligned.apk"
 "$build_tools/apksigner" verify "$apk"

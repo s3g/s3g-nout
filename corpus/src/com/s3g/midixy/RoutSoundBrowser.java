@@ -258,7 +258,7 @@ final class RoutSoundBrowser extends LinearLayout {
         autoButton.setText(auto ? "Auto on" : "Auto off");
         PanelStyle.toggle(autoButton, auto, ACCENT);
         help.setText(picker ? "D-pad selects  ·  A chooses  ·  B goes back"
-                : "X auditions  ·  Y toggles auto" + (corpus() ? "  ·  R2 loads all 6" : ""));
+                : "X auditions  ·  Y toggles auto" + (corpus() ? "  ·  R2 opens bank load" : ""));
         for (int i = 0; i < engineButtons.length; i++) {
             PanelStyle.engineOption(engineButtons[i], engineNames[i], i == engine, i == engineFocus);
         }

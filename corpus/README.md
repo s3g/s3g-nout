@@ -13,8 +13,8 @@ Move or resize regions with **MOVE CELLS**. The Field shades its cells using the
 
 ## Send samples from a computer
 
-1. On the Thor, open **SETUP → FILES → WEB TRANSFER → CHOOSE SLAB FOLDER**. Select **Documents** and accept the Android folder grant. This creates **Documents / s3g SLAB / Samples**.
-2. Return to **WEB TRANSFER** and select **SHARE OVER WI-FI**. Open the address shown on the Thor from a computer on the same network and enter the pairing code. For USB sharing, the Thor shows the `adb forward` command and localhost address.
+1. On the Thor, open **SETUP → FILES → APP FOLDER**. Select **Documents** and accept the Android folder grant. This creates **Documents / s3g SLAB / Samples**.
+2. Select **WI-FI SHARE**. Open the address shown on the Thor from a computer on the same network and enter the pairing code. For a Mac USB connection, choose **USB Finder** and open [Mount SLAB.command](../scripts/Mount%20SLAB.command). Copy WAVs into the mounted **Samples** folder and eject it in Finder when finished.
 3. Use **Choose files** to select one or more WAVs, or **Choose WAV folder** to transfer a folder with its subfolders. Click **Send**. One loose WAV goes into **Samples**. Multiple loose WAVs are grouped in a new **WAV selection** folder. A folder upload keeps the original folder structure under **Samples**.
 4. Back on the Thor, open **TIME** or **SPECTRAL** and go to **SOUND → FOLDER** and select the folder you sent. **LOAD WAVS** also lets you make a group from a selection. Touch and hold the first filename until the selection count appears, tap the other WAVs, then tap **Select** at the upper right. When an uploaded folder contains subfolders, select the subfolder containing the WAVs you want to play.
 
@@ -35,11 +35,20 @@ Open **SOUND → EDIT → engine tab → SOURCE** for the selected path. **CELL 
 - **WEAVE** plays up to four long overlapping layers. Layers can loop inside their source region. Set length, envelope shape, edge fade, stereo spread, origin phase, scan speed and variation.
 - **PULSAR** has independent pulse-rate and formant controls. Source span, pulse shape, skew, burst, omission and jitter give the pulse train different rhythms and timbres.
 
+- **MOTION** moves a short playback window through a plate. Use Clock for autonomous movement or Gesture to steer with the horizontal position of a path. Motor gates the windows into pulses.
+- **WAVESETS** reads groups of waveform cycles between rising zero crossings. **REPEATS** stretches a group before playback advances.
+- **STOCHASTIC** continuously deforms the timing and amplitude of the recorded waveform between bounded random points.
+- **FORMANT** separates note pitch and formant shift using overlapping windows aligned to the local voice period.
+
+Grains and Weave also offer **SPLICE**. Choose **Next Attack** or **Next Body** for landmark-timed handoffs, and **Max Wait** to limit how long a crossing can be held.
+
 ## SPECTRAL engines
 
 - **SPECTRAL** makes a short, seamless waveform from a strong spectral frame in each fragment. Its overlapping events can select nearby fragments as a path moves.
 - **PRISM** resynthesizes a series of frames from each fragment. Scan moves through the frames, Freeze holds one, Amp Hold retains its amplitude spectrum, Freq Hold retains its frequencies, and Accumulate carries energy forward. Blur, Decay, Tilt and Smear shape the result.
 - **MORPH** resynthesizes a blend of the current fragment and a partner cell. Set **PARTNER** to a numbered cell or use the nearest similar fragment. Morph blends amplitude and frequency independently. Imprint applies the partner's spectral envelope to the current fragment.
+
+- **PARTIAL TRAILS** tracks up to 16 spectral peaks per path. **MATCH** sets pitch tolerance, **BLUR** controls glide, and **DECAY** carries departing partials into the next plate.
 
 ## Build and verify
 

@@ -16,16 +16,6 @@ final class NoutClipBank {
 
     NoutParameterClip current() { return slots[selected]; }
 
-    boolean needsFourSlotFormat() {
-        if (selected != 0 || slots[0].lanes.ceilingKey(NoutParameterClip.MIX_BASE) != null) return true;
-        for (int i = 1; i < SLOTS; ++i) {
-            NoutParameterClip clip = slots[i];
-            if (!clip.lanes.isEmpty() || clip.length != NoutParameterClip.DEFAULT_LENGTH
-                    || clip.slewMs != NoutParameterClip.DEFAULT_SLEW) return true;
-        }
-        return false;
-    }
-
     boolean same(NoutClipBank other) {
         if (selected != other.selected || playing != other.playing) return false;
         for (int i = 0; i < SLOTS; ++i) if (!slots[i].same(other.slots[i])) return false;
@@ -38,7 +28,9 @@ final class NoutClipBank {
         for (int i = 0; i < SLOTS; ++i) slots[i] = other.slots[i].copy();
     }
 
-    void write(DataOutputStream out, boolean fourSlots) throws IOException {
+    void write(DataOutputStream out, boolean fourSlots) throws IOException { write(out, fourSlots, NoutParameterClip.STRIDE); }
+
+    void write(DataOutputStream out, boolean fourSlots, int stride) throws IOException {
         if (fourSlots) {
             out.writeByte(selected);
             out.writeBoolean(playing);
@@ -46,7 +38,7 @@ final class NoutClipBank {
         for (int i = 0; i < (fourSlots ? SLOTS : 1); ++i) {
             out.writeShort(slots[i].length);
             if (!fourSlots) out.writeBoolean(playing);
-            slots[i].writeCurves(out);
+            slots[i].writeCurves(out, stride);
         }
     }
 
