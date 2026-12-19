@@ -97,5 +97,3 @@ tbody tr:nth-child(even) { background: #f8f8f8; }
   h1, h2, h3 { break-after: avoid; }
   figure, tr { break-inside: avoid; }
 }
-/* Inline plates follow the print palette. Enlarged captures show the device's path colors. */
-figure img { filter: grayscale(1); }
