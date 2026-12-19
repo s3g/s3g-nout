@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Clips, scenes and projects · s3g SLAB manual</title>
     <link rel="icon" type="image/svg+xml" href="assets/nout-icon.svg">
-    <link rel="stylesheet" href="assets/manual.css?v=2">
+    <link rel="stylesheet" href="assets/manual.css?v=3">
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
@@ -15,6 +15,7 @@
     </header>
     <div class="page-shell">
       <main class="content" id="content">
+        <p class="eyebrow">Capture</p>
         <h1>Clips, scenes and projects</h1>
         <p class="lead">A path records where you play. Each TIME or SPECTRAL bank has four Control Clips for engine, envelope, mixer and send movements. Save a scene to recall both during a set.</p>
         <h2 id="control-clips">Record parameter movement</h2>
@@ -26,18 +27,35 @@
         </ol>
         <p>One clip plays per bank. Selecting another slot ends the current take and starts the selected clip from the beginning if playback is on. Each slot has its own length and slew. An empty slot uses the bank’s current settings. <strong>CLEAR</strong> asks before erasing the selected slot.</p>
         <p>The first change to a parameter in a take replaces that parameter's previous recording. The editor shows the base value and the clip's live value separately. Double-tap a numeric control label in the editor to restore its default. <strong>SLEW</strong> smooths continuous engine and envelope changes. Mixer and send curves interpolate between recorded points.</p>
+        <figure>
+          <a class="figure-link" data-lightbox href="assets/clip.webp"><img src="assets/clip.webp" width="1920" height="1080" alt="Four Control Clip slots with Length, Slew, Record and Edit Controls." loading="lazy"></a>
+          <figcaption>The highlighted tab selects the clip for this bank. Edit Controls returns to the parameters being recorded.</figcaption>
+        </figure>
         <h2 id="projects">Save a scene or project</h2>
         <p>Use <strong>SCENES</strong> to keep paths, material layout, engine edits, mixer settings, all four clips and the selected slot. Earlier Bank Clip recordings open in Clip 1. Choose <strong>SETUP → FILES → SAVE PROJECT</strong> to export a portable backup with the referenced WAVs. Use <strong>LOAD PROJECT</strong> on the same page to restore it.</p>
         <p>Before saving, choose which paths should play when the scene comes up in a <a href="interface.html#chains">chain</a>. You can pause globally before tapping <strong>Update</strong>. Each path keeps its individual play setting.</p>
         <h2 id="record">Record a performance</h2>
         <p>Open <strong>SETUP → RECORD → CAPTURE</strong> and choose an upper-screen MP4, both screens as MP4, or a stereo WAV. Tap <strong>STOP TAKE</strong> to finish. For a playable WAV of the internal mix, link your instrument folder under <strong>SETUP → FILES → APP FOLDER</strong>, then use <strong>RECORD → RESAMPLE</strong>. Tap <strong>STOP RESAMPLE</strong> to save it under <code>Samples/Resamples</code>.</p>
+        <figure class="capture-figure">
+          <a class="figure-link" data-lightbox href="assets/record.webp"><img src="assets/record.webp" width="1240" height="1080" alt="Lower Record panel with Capture and Resample." loading="lazy"></a>
+          <figcaption>Use Capture for a performance take or Resample for an internal-mix WAV.</figcaption>
+        </figure>
         <h2 id="transfer">Move files over USB or Wi-Fi</h2>
         <p>For Wi-Fi, choose <strong>Setup → Files → Wi-Fi share</strong>. Open the displayed address on the same Wi-Fi network and enter the pairing code.</p>
         <p>For USB, link the app folder under <strong>Setup → Files → App folder</strong> and select <strong>USB Finder</strong>. Connect the THOR by USB, enable USB debugging and approve your Mac. With Android SDK Platform-Tools installed, double-click <code>scripts/Mount SLAB.command</code> from the SLAB repository. Finder opens <code>~/Volumes/s3g SLAB</code>. Copy files and folders there, then eject the volume before stopping the share.</p>
+        <figure class="capture-figure">
+          <a class="figure-link" data-lightbox href="assets/files.webp"><img src="assets/files.webp" width="1240" height="1080" alt="Lower Files panel with Load Project, Save Project, App Folder, Wi-Fi Share and USB Finder." loading="lazy"></a>
+          <figcaption>Link the app folder before opening a file share.</figcaption>
+        </figure>
         <nav class="page-nav" aria-label="Chapter navigation"><a class="page-nav-link" href="sound.html"><span>Previous</span>Sound</a></nav>
       </main>
       <aside class="toc" aria-label="On this page"><div class="toc-section"><h2>On this page</h2><a href="#control-clips">Record parameter movement</a><a href="#projects">Save a scene or project</a><a href="#record">Record a performance</a><a href="#transfer">Move files over USB or Wi-Fi</a></div></aside>
     </div>
     <footer class="manual-footer"><a href="index.html">s3g SLAB manual</a> · <a href="https://github.com/s3g/s3g-slab/releases">APK releases</a></footer>
+    <dialog class="media-lightbox" aria-label="Enlarged figure">
+      <form method="dialog"><button type="submit" autofocus>Close image</button></form>
+      <img alt="">
+    </dialog>
+    <script src="assets/lightbox.js"></script>
   </body>
 </html>

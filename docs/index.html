@@ -3,9 +3,9 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>s3g SLAB · s3g SLAB manual</title>
+    <title>s3g SLAB manual</title>
     <link rel="icon" type="image/svg+xml" href="assets/nout-icon.svg">
-    <link rel="stylesheet" href="assets/manual.css?v=2">
+    <link rel="stylesheet" href="assets/manual.css?v=3">
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
@@ -15,11 +15,22 @@
     </header>
     <div class="page-shell">
       <main class="content" id="content">
-        <h1>s3g SLAB</h1>
+        <p class="eyebrow">AYN Thor · Field instrument</p>
+        <h1 class="home-title">s3g SLAB</h1>
+        <hr class="home-title-rule">
         <p class="lead">Draw through a corpus of sounds on the AYN Thor. Each region holds a sample fragment. Each path can play those fragments through a different sample or spectral engine.</p>
-        <p>This manual covers the 0.15.0-test.40 build. See <a href="sound.html#engines">the spectral engines</a>, <a href="interface.html#stereo-effects">Rotary and Tape</a>, <a href="interface.html#chains">path playback in Chains</a>, <a href="sound.html#transform">Resynth, Convolve and plate generation</a>, <a href="playing.html#input">Draw and Keys</a>, <a href="playing.html#drift">plate drift</a>, <a href="playing.html#sieve">the playable sieve and its new responses</a>, and <a href="capture.html#control-clips">the four Control Clips in each sound bank</a>.</p>
+        <div class="screen-pair">
+        <figure>
+          <a class="figure-link" data-lightbox href="assets/field-contacts.png"><img src="assets/field-contacts.png" width="960" height="540" alt="Three touches light separate plates in the upper Field." loading="lazy"></a>
+          <figcaption>Upper display · Draw across plates to hear successive fragments.</figcaption>
+        </figure>
+        <figure class="capture-figure">
+          <a class="figure-link" data-lightbox href="assets/time.webp"><img src="assets/time.webp" width="1240" height="1080" alt="Lower TIME bank with six paths and the Sound controls." loading="lazy"></a>
+          <figcaption>Lower display · Select a path, load WAVs and choose its sound.</figcaption>
+        </figure>
+        </div>
         <h2 id="install">Install</h2>
-        <p>Find published APKs under <a href="https://github.com/s3g/s3g-slab/releases">SLAB releases</a>, or <a href="https://github.com/s3g/s3g-slab/blob/main/DEVELOPMENT.md">build it from source</a>.</p>
+        <p>This manual covers <strong>0.15.0-test.40</strong>. Find published APKs under <a href="https://github.com/s3g/s3g-slab/releases">SLAB releases</a>, or <a href="https://github.com/s3g/s3g-slab/blob/main/DEVELOPMENT.md">build it from source</a>.</p>
         <h2 id="first-sound">Make your first sound</h2>
         <ol>
           <li>Open <strong>BANK</strong>, choose a bank, and assign it to <strong>TIME</strong> or <strong>SPECTRAL</strong>.</li>
@@ -29,15 +40,20 @@
         </ol>
         <h2 id="manual">Manual chapters</h2>
         <dl class="section-links">
-          <div><dt><a href="interface.html">Interface</a></dt><dd>Two screens, bank modes, and controller navigation.</dd></div>
-          <div><dt><a href="playing.html">Playing</a></dt><dd>Draw, scrub, and reshape a path.</dd></div>
-          <div><dt><a href="sound.html">Sound</a></dt><dd>Build a corpus and choose engines.</dd></div>
-          <div><dt><a href="capture.html">Capture</a></dt><dd>Record parameter movement and save a scene.</dd></div>
+          <div><dt><a href="interface.html">Interface</a></dt><dd>Two displays, controller navigation, Rotary and Tape, and scene chains.</dd></div>
+          <div><dt><a href="playing.html">Playing</a></dt><dd>Draw or play keys, loop a gesture, move plates with Drift, and shape their response with Sieve.</dd></div>
+          <div><dt><a href="sound.html">Sound</a></dt><dd>Import WAVs, generate plates, transform material, and choose time-domain or spectral engines.</dd></div>
+          <div><dt><a href="capture.html">Capture</a></dt><dd>Record Control Clips, save a scene or project, and export a performance.</dd></div>
         </dl>
-        <nav class="page-nav" aria-label="Chapter navigation"><span></span><a class="page-nav-link next" href="interface.html"><span>Next</span>Interface</a></nav>
+        <nav class="page-nav" aria-label="Chapter navigation"><a class="page-nav-link next" href="interface.html"><span>Next</span>Interface</a></nav>
       </main>
       <aside class="toc" aria-label="On this page"><div class="toc-section"><h2>On this page</h2><a href="#install">Install</a><a href="#first-sound">Make your first sound</a><a href="#manual">Manual chapters</a></div></aside>
     </div>
     <footer class="manual-footer"><a href="index.html">s3g SLAB manual</a> · <a href="https://github.com/s3g/s3g-slab/releases">APK releases</a></footer>
+    <dialog class="media-lightbox" aria-label="Enlarged figure">
+      <form method="dialog"><button type="submit" autofocus>Close image</button></form>
+      <img alt="">
+    </dialog>
+    <script src="assets/lightbox.js"></script>
   </body>
 </html>
