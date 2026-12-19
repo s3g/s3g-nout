@@ -6,8 +6,8 @@ import java.util.function.IntConsumer;
 
 /** Offline transforms of fixed plate spans. A finished field is immutable. */
 final class NoutTransform {
-    static final int PVOC = 0, SINE = 1, CONVOLVE = 2, BREED = 3, LEARN = 4;
-    static final String[] METHODS = {"Resynth · PVOC", "Resynth · Sine", "Convolve", "Generate · Breed", "Generate · Learn"};
+    static final int PVOC = 0, SINE = 1, CONVOLVE = 2, BREED = 3, LEARN = 4, SELFSIM = 5;
+    static final String[] METHODS = {"Resynth · PVOC", "Resynth · Sine", "Convolve", "Generate · Breed", "Generate · Learn", "Selfsim"};
     static final int RATE = NoutCorpus.RATE;
     enum Normalize { OFF, PLATE, FAMILY }
     private static final float PEAK_TARGET = (float)(32768 * Math.pow(10, -1.0 / 20));
@@ -166,16 +166,16 @@ final class NoutTransform {
             for (int v = 0; v < group; v++) {
                 check();
                 int depth = families ? v : 2, frames = lengths[g*group+v];
-                if (depth == 0 || mode == CONVOLVE && mix == 0) continue;
+                if (depth == 0 || (mode == CONVOLVE || mode == SELFSIM) && mix == 0) continue;
                 if (generate && generation.amount == 0) continue;
-                if (generate && families && depth == 2) {
+                if ((generate || mode == SELFSIM) && families && depth == 2) {
                     wet[v] = wet[v-1].clone();
                     continue;
                 }
                 int motion = generate && generation.motion >= 0 ? generation.motion : fragment;
                 int seed = generate ? 0x71c456a3 ^ (fragment*0x9e3779b9) ^ (generation.variation*0x85ebca6b) : 0;
                 int voices = depth == 1 ? (64 + partials)/2 : partials;
-                wet[v] = render(source.pcm, start, input, mode, frames, mode == PVOC ? blur * depth * .005f : 0f,
+                wet[v] = render(source.pcm, start, input, mode, frames, mode == PVOC ? blur * depth * .005f : mode == SELFSIM ? blur * .01f : 0f,
                         voices, impulse, irFrames, tail, source.start(motion), source.length(motion),
                         seed, dictionary, generate ? generation.contour : 0);
                 for (float s : wet[v]) peak = Math.max(peak, Math.abs(s));
@@ -187,13 +187,13 @@ final class NoutTransform {
             for (int v = 0; v < group; v++) {
                 if (wet[v] == null) continue;
                 int depth = families ? v : 2;
-                float amount = mode == CONVOLVE ? mix * .005f * depth : 1f;
+                float amount = (mode == CONVOLVE || mode == SELFSIM) ? mix * .005f * depth : 1f;
                 if (generate) amount = generation.amount * .005f * depth;
                 float[] plate = wet[v];
                 float mixedPeak = 0;
                 for (int i = 0; i < plate.length; i++) {
                     float dry = i < input*2 ? source.pcm[2*start+i] : 0;
-                    plate[i] = plate[i] * (32768f / peak) * amount + dry * (1 - amount);
+                    plate[i] = plate[i] * (mode == SELFSIM ? 32768f : 32768f / peak) * amount + dry * (1 - amount);
                     mixedPeak = Math.max(mixedPeak, Math.abs(plate[i]));
                 }
                 platePeaks[v] = mixedPeak;

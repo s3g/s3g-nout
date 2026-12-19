@@ -7,5 +7,6 @@ NOUT's ROUT-derived interface, gesture transport, MIDI routing, scenes, and mix 
 - FluCoMa uses [Eigen](third_party/eigen). The build defines `EIGEN_MPL2_ONLY`. See [Eigen licensing](third_party/eigen/COPYING.README) and the [MPL 2.0 text](third_party/eigen/COPYING.MPL2).
 - IBM Plex Mono Regular and Medium are distributed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
 - The optional USB MIDI switch uses Shizuku API, provider, shared, and AIDL 13.1.5, distributed under the [MIT License](assets/licenses/Shizuku-API-LICENSE.txt).
-- The effects build on TRKR and Thru's [BSD 3-Clause reverb](assets/licenses/Thru-Reverb-LICENSE.txt). The ROUT-derived synthesis sources retain their Thru notices.
+- SLAB’s reverb, stereo rotary cabinet and aligned tape processor adapt s3g Thru DSP under the [BSD 3-Clause License](assets/licenses/Thru-Reverb-LICENSE.txt). The ROUT-derived synthesis sources retain their Thru notices.
+- Stochastic Mutate adapts the breakpoint deformation and level-responsive evolution in s3g Thru under its [BSD 3-Clause License](native/thru/LICENSE).
 - The APK includes the Android NDK toolchain notice when present in the installed NDK.

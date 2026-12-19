@@ -12,18 +12,29 @@ final class NoutSamplePatch {
         FORWARD("FORWARD"), REVERSE("REVERSE"), LOOP("LOOP"), CUTUPS("CUTUPS"),
         GRAINS("GRAINS"), WEAVE("WEAVE"), PULSAR("PULSAR"), TEXTURE("TEXTURE"), SPECTRAL("SPECTRAL"),
         SAMPLE("SAMPLE"), PRISM("PRISM"), MORPH("MORPH"), PARTIAL_TRAILS("PARTIAL TRAILS"), MOTION("MOTION"),
-        WAVESETS("WAVESETS"), STOCHASTIC("STOCHASTIC"), FORMANT("FORMANT");
+        WAVESETS("WAVESETS"), STOCHASTIC("STOCHASTIC"), FORMANT("FORMANT"),
+        FREEZE("FREEZE"), RESIDUE("RESIDUE"), IMPRINT("IMPRINT"), TRAILS("TRAILS"), INTERLOCK("INTERLOCK"), RAKE("RAKE"), STRATA("STRATA"), FOLD("FOLD"), STIPPLE("STIPPLE"), ETCH("ETCH"), SPALL("SPALL"),
+        SEAM("SEAM"), SHEAR("SHEAR"), DENDRITE("DENDRITE");
 
         final String label;
         Engine(String label) { this.label = label; }
         // These ordinals remain valid in previously saved patches.
-        Engine supported() { return this == CUTUPS ? SAMPLE : this == TEXTURE ? GRAINS : this; }
+        Engine supported() {
+            switch (this) {
+                case CUTUPS: return SAMPLE;
+                case TEXTURE: return GRAINS;
+                case SPECTRAL: case PRISM: case MORPH: case FREEZE: case IMPRINT:
+                case INTERLOCK: case STRATA: return STIPPLE;
+                case PARTIAL_TRAILS: case TRAILS: case RAKE: case FOLD: return ETCH;
+                case RESIDUE: return SPALL;
+                default: return this;
+            }
+         }
         boolean legacyDirect() { return ordinal() <= LOOP.ordinal(); }
-        boolean spectral() { return this == SPECTRAL || resynthesis(); }
-        boolean resynthesis() { return this == PRISM || this == MORPH || this == PARTIAL_TRAILS; }
+        boolean points() { return ordinal() >= STIPPLE.ordinal() && ordinal() <= DENDRITE.ordinal(); }
         boolean timePlate() { return this == MOTION || this == WAVESETS || this == STOCHASTIC || this == FORMANT; }
         boolean overlap() {
-            return this == GRAINS || this == WEAVE || this == PULSAR || this == SPECTRAL || timePlate();
+            return this == GRAINS || this == WEAVE || this == PULSAR || timePlate();
         }
     }
 
@@ -42,7 +53,29 @@ final class NoutSamplePatch {
             FILTER_ATTACK = 66, FILTER_DECAY = 67, FILTER_SUSTAIN = 68, FILTER_RELEASE = 69, FILTER_CURVE = 70,
             FILTER_CUTOFF = 71, FILTER_RESONANCE = 72, FILTER_PEAK = 73, FILTER_AMOUNT = 74;
     static final int LEGACY_PARAMETERS = 5, EXTENDED_PARAMETERS = 10, DOMAIN_PARAMETERS = 60,
-            CELL_FADE_PARAMETERS = 61, ENVELOPE_PARAMETERS = 75, TRAVEL_PARAMETERS = 78, PLATE_PARAMETERS = 91, PARAMETERS = 106;
+            CELL_FADE_PARAMETERS = 61, ENVELOPE_PARAMETERS = 75, TRAVEL_PARAMETERS = 78, PLATE_PARAMETERS = 91, DETAIL_PARAMETERS = 106, FIELD_PARAMETERS = 114, CONTACT_PARAMETERS = 120, POINT_PARAMETERS = 144, FIGURE_PARAMETERS = 168, WINDOW_PARAMETERS = 170, TIME_PARAMETERS = 171, PARAMETERS = 175;
+    static final int REGISTER = 114, RAKE_WIDTH = 115, CROSSOVER = 116, UPPER_RATE = 117, FOLD_FLOOR = 118, FOLD_SPAN = 119;
+    static final int SETS=120, CLUMP=121, SET_ORDER=122, SET_HOLD=123, RECAST=124, BLEED=125, POINT_FLOOR=126, CONTRAST=127;
+    static final int CANDIDATES=128, CONTOUR=129, RANK_STEP=130, CHORD=131, RANK_GAP=132, HARMONIZE=133, DIVISOR=134, BEND=135;
+    static final int SEAM_PARTNER=144, RELATION=145, TOLERANCE=146, COMPARE_DEPTH=147, PAIR_VOICES=148, PAIR_BIAS=149, PAIR_PULL=150, DRY_FLOOR=151;
+    static final int FAN_BANDS=152, PIVOT=153, REACH=154, SLOPE=155, FAN_ORDER=156, FAN_SPREAD=157, FAN_CURVE=158, FAN_RESIDUAL=159;
+    static final int PEAK_RANK=160, PARTNER_RANK=161, INTERVAL_SCALE=162, GROW_DIR=163, BRANCHES=164, GENERATIONS=165, GROW_SPACING=166, FALLOFF=167;
+    static final int POINT_WINDOW=168, GRAIN_OVERLAP=169, FORMANT_OVERLAP=170;
+    static final int STOCH_MODE=171, MUTATE_ORIGIN=172, EVOLVE=173, LISTEN=174;
+    boolean mutates() { return engine == Engine.STOCHASTIC && values[STOCH_MODE] == 1; }
+
+    private static final float[] GRAIN_FACTORS = {0, .5f, 1, 1.5f, 2, 3, 4};
+    // Values 0–4 are the original Weave Layers patch and clip values.
+    private static final float[] WEAVE_FACTORS = {0, 1, 2, 3, 4, .5f, 1.5f, 2.5f};
+    static final int[] WEAVE_MENU_ORDER = {0, 5, 1, 6, 2, 7, 3, 4};
+    private static final float[] FORMANT_FACTORS = {1, 1.5f, 2, 2.5f, 3};
+
+    float grainOverlap() { return GRAIN_FACTORS[values[GRAIN_OVERLAP]]; }
+    float weaveOverlap() { return WEAVE_FACTORS[values[LAYERS]]; }
+    float formantOverlap() { return FORMANT_FACTORS[values[FORMANT_OVERLAP]]; }
+    static final int LOOKBACK=136, POLARITY=137, CHANGE_GATE=138, BAND_WIDTH=139, SPLINTERS=140, SPACING=141, EROSION=142, BODY=143;
+    static final int FIELD_MOTION = 106, TONE_NOISE = 107, ATTACK_THRU = 108, TONE_REJECT = 109,
+            NOISE_GRAIN = 110, RESPONSE = 111, CARRIER = 112, TRANSFER = 113;
     static final int SPLICE = 78, SPLICE_WAIT = 79, MOTION_PATH = 80, MOTION_DRIVE = 81,
             PACKET = 82, CYCLES = 83, TIME_DEFORM = 84, AMP_DEFORM = 85, FORM_SHIFT = 86,
             PARTIAL_COUNT = 87, MATCH = 88, MOTOR_RATE = 89, MOTION_SPAN = 90;
@@ -66,7 +99,7 @@ final class NoutSamplePatch {
             this.choices = choices;
         }
 
-        boolean discrete() { return choices.length != 0 || unit.equals("STEP") || unit.equals("PARTNER"); }
+        boolean discrete() { return choices.length != 0 || unit.equals("STEP") || unit.equals("PARTNER") || unit.equals("SOURCE"); }
 
         String display(int value) {
             if (choices.length > 0) return choices[value - min];
@@ -78,6 +111,7 @@ final class NoutSamplePatch {
             if (unit.equals("FADE")) return value == 0 ? "AUTO" : value + " MS";
             if (unit.equals("CHZ")) return value == 0 ? "BASE RATE" : String.format(Locale.ROOT, "%.2f HZ", value / 100f);
             if (unit.equals("MHZ")) return value == 0 ? "BASE RATE" : String.format(Locale.ROOT, "%.1f HZ", value / 10f);
+            if (unit.equals("SOURCE")) return value == 0 ? "FIRST PLATE" : "CELL " + value;
             if (unit.equals("PARTNER")) return value < 0 ? "ADJACENT" : value == 0 ? "TIMBRE" : "CELL " + value;
             if (unit.equals("CUT")) return value == 0 ? "FOLLOW LENGTH" : String.format(Locale.ROOT, "%.1f HZ", value / 10f);
             if (unit.isEmpty() || discrete()) return Integer.toString(value);
@@ -113,7 +147,7 @@ final class NoutSamplePatch {
         slider("REGIONS", 1, 64, 8, "STEP"), choices("ADVANCE", 0, "SCAN", "PER EVENT"),
         choices("QUALITY", 2, "4", "12", "24"),
         slider("SCAN RATE", -400, 400, 100, "%"), slider("LENGTH", 250, 12000, 2400, "MS"),
-        choices("LAYERS", 0, "CLASSIC", "1", "2", "3", "4"),
+        choices("OVERLAP", 0, "CLASSIC", "1×", "2×", "3×", "4×", "0.5×", "1.5×", "2.5×"),
         choices("SHAPE", 2, "BELL", "HANN", "TRIANGLE", "PLATEAU"),
         slider("EDGE", 5, 2000, 180, "MS"), slider("PHASE", 0, 100, 40, "%"),
         slider("SEED", 0, 9999, 0, "STEP"), slider("EVENT RATE", 0, 2400, 0, "CHZ"),
@@ -154,18 +188,49 @@ final class NoutSamplePatch {
         slider("MOTOR DEPTH", 0, 100, 0, "%"), slider("SYMMETRY", 5, 95, 50, "%"),
         choices("CYCLE ORDER", 0, "FORWARD", "REVERSE", "PENDULUM", "SHUFFLE"),
         slider("STRIDE", 1, 8, 1, "STEP"), choices("ADVANCE", 0, "STRETCH", "PRESERVE", "HOLD"),
-        choices("PROCESS", 0, "REPEAT", "CYCLE REVERSE", "ALTERNATE REVERSE"),
+        choices("PROCESS", 0, "REPEAT", "CYCLE REVERSE", "ALTERNATE REVERSE", "INTERPOLATE", "TELESCOPE"),
         choices("WALK LAW", 0, "UNIFORM", "SMOOTH", "WIDE"), slider("MEMORY", 0, 100, 0, "%"),
         slider("PULL", 0, 100, 0, "%"), slider("PERIOD SMOOTH", 0, 150, 0, "MS"),
         slider("ROUGHNESS", 0, 100, 0, "%"), slider("SUB EMPHASIS", 0, 100, 0, "%"),
-        slider("TUNE TO C4", 0, 100, 0, "%")
+        slider("TUNE TO C4", 0, 100, 0, "%"),
+        slider("MOTION", 0, 200, 0, "%"), slider("TONE / NOISE", 0, 100, 50, "%"),
+        slider("ATTACK THRU", 0, 100, 0, "%"), slider("TONE REJECT", 0, 100, 100, "%"),
+        slider("NOISE GRAIN", 0, 100, 20, "%"), slider("RESPONSE", 4, 500, 22, "MS"),
+        slider("SOURCE", 0, 128, 0, "SOURCE"), slider("DEPTH", 0, 100, 100, "%"),
+        slider("REGISTER", 0, 100, 50, "%"), slider("WIDTH", 1, 100, 24, "%"),
+        slider("CROSSOVER", 80, 8000, 900, "HZ"), slider("UPPER RATE", 0, 200, 25, "%"),
+        slider("FLOOR", 80, 6000, 350, "HZ"), slider("SPAN", 3, 48, 19, "ST"),
+        slider("SETS",2,12,4,"STEP"), slider("CLUMP",1,16,3,"BINS"), choices("SET ORDER",0,"UP","DOWN","BOUNCE","SHUFFLE"),
+        slider("SET HOLD",1,8,1,"GRAINS"), slider("RECAST",0,100,75,"%"), slider("BLEED",0,80,5,"%"),
+        slider("FLOOR",-72,-6,-54,"DB"), slider("CONTRAST",0,100,25,"%"),
+        slider("CANDIDATES",1,16,8,"STEP"), choices("CONTOUR",2,"UP","DOWN","BOUNCE","SHUFFLE"),
+        slider("RANK STEP",1,7,1,"STEP"), slider("CHORD",1,4,1,"PEAKS"), slider("RANK GAP",1,7,2,"STEP"),
+        slider("HARMONIZE",0,100,0,"%"), slider("DIVISOR",1,8,2,"STEP"), slider("BEND",-24,24,0,"ST"),
+        slider("LOOKBACK",5,500,65,"MS"), choices("POLARITY",0,"RISE","FALL","BOTH"),
+        slider("CHANGE GATE",0,95,8,"%"), slider("BANDWIDTH",10,200,60,"%"),
+        slider("SPLINTERS",1,6,3,"STEP"), slider("SPACING",5,90,23,"MS"),
+        slider("EROSION",0,100,40,"%"), slider("BODY",0,100,18,"%"),
+        slider("PARTNER",-1,128,-1,"PARTNER"), choices("RELATION",0,"COMMON","DIFFERENCE","ALTERNATE"),
+        slider("TOLERANCE",10,1200,180,"CENTS"), slider("DEPTH",0,100,85,"%"),
+        slider("VOICES",1,12,5,"STEP"), slider("BIAS",0,100,35,"%"), slider("PULL",0,100,45,"%"), slider("DRY FLOOR",0,100,18,"%"),
+        slider("BANDS",2,6,4,"STEP"), slider("PIVOT",65,8000,850,"HZ"), slider("REACH",0,900,220,"MS"),
+        slider("SLOPE",-100,100,75,"%"), choices("ORDER",0,"LOW FIRST","HIGH FIRST","OUTSIDE IN"),
+        slider("SPREAD",0,250,80,"MS"), slider("CURVE",-100,100,0,"%"), slider("RESIDUAL",0,100,50,"%"),
+        slider("PEAK RANK",1,16,1,"STEP"), slider("PARTNER RANK",1,16,2,"STEP"),
+        slider("INTERVAL SCALE",0,200,70,"%"), choices("DIRECTION",2,"UP","DOWN","ALTERNATE"),
+        slider("BRANCHES",1,3,2,"STEP"), slider("DEPTH",0,5,2,"STEP"), slider("SPACING",8,180,45,"MS"), slider("FALLOFF",0,100,36,"%"),
+        choices("WINDOW",0,"HANN","SINE","TRIANGLE","TUKEY","PERC","REVERSE"),
+        choices("OVERLAP",0,"FREE","0.5×","1×","1.5×","2×","3×","4×"),
+        choices("OVERLAP",2,"1×","1.5×","2×","2.5×","3×"),
+        choices("MODE",0,"WALK","MUTATE"), choices("ORIGIN",1,"ATTACK","BODY"),
+        slider("EVOLVE",0,32,4,"HZ"), slider("LISTEN",0,100,0,"%")
     };
 
     static final Engine[] TIME = {Engine.SAMPLE, Engine.GRAINS, Engine.WEAVE, Engine.PULSAR, Engine.MOTION, Engine.WAVESETS, Engine.STOCHASTIC, Engine.FORMANT};
-    static final Engine[] SPECTRAL = {Engine.SPECTRAL, Engine.PRISM, Engine.MORPH, Engine.PARTIAL_TRAILS};
+    static final Engine[] SPECTRAL = {Engine.STIPPLE, Engine.ETCH, Engine.SPALL, Engine.SEAM, Engine.SHEAR, Engine.DENDRITE};
     static final NoutSamplePatch SAMPLE = defaults(Engine.SAMPLE);
     static final NoutSamplePatch GRAIN = defaults(Engine.GRAINS);
-    static final NoutSamplePatch PRISM = defaults(Engine.PRISM);
+    static final NoutSamplePatch STIPPLE = defaults(Engine.STIPPLE);
     final Engine engine;
     final int[] values;
     final float ratio;
@@ -185,10 +250,14 @@ final class NoutSamplePatch {
         int[] values = new int[PARAMETERS];
         for (int i = 0; i < values.length; i++) values[i] = CONTROLS[i].initial;
         switch (engine) {
+            case STIPPLE: values[DENSITY]=10; values[SIZE]=32; break;
+            case ETCH: values[DENSITY]=7; values[SIZE]=55; break;
+            case SEAM: values[DENSITY]=9; values[SIZE]=38; break;
+            case SHEAR: values[DENSITY]=4; values[SIZE]=28; break;
+            case DENDRITE: values[DENSITY]=3; values[SIZE]=30; break;
+            case SPALL: values[DENSITY]=5; values[SIZE]=17; break;
             case SAMPLE: values[SPREAD] = 20; values[SIZE] = 85; values[DENSITY] = 24; break;
             case WEAVE: values[LAYERS] = 3; values[PAN] = 65; values[ORIGIN] = 0; break;
-            case SPECTRAL: values[DENSITY] = 4; values[SIZE] = 410; break;
-            case PARTIAL_TRAILS: case PRISM: case MORPH: values[POSITION] = 50; break;
             case WAVESETS: values[REPEATS] = 3; break;
             case PULSAR: values[PULSE_RATE] = 520; values[PULSE_WINDOW] = 1; break;
             default: break;
@@ -197,10 +266,10 @@ final class NoutSamplePatch {
     }
 
     boolean continueClock() { return (engine == Engine.PULSAR || engine == Engine.WEAVE || engine == Engine.MOTION) && values[CELL_CLOCK] == 1; }
-    boolean edgeAmplitude() { return engine == Engine.MORPH && values[AMP_SOURCE] == 1; }
 
     boolean pairedGrains() { return (engine == Engine.GRAINS || engine == Engine.WEAVE) && values[ORIGIN] == 4; }
-    boolean usesPartner() { return engine == Engine.MORPH || pairedGrains(); }
+    int partnerChoice() { return values[engine == Engine.SEAM ? SEAM_PARTNER : PARTNER]; }
+    boolean usesPartner() { return engine == Engine.SEAM || pairedGrains(); }
 
     float value(int parameter) {
         return currentValues == null ? values[parameter] : currentValues[parameter];
@@ -257,6 +326,16 @@ final class NoutSamplePatch {
             values[i] = in.readShort();
             if (values[i] < CONTROLS[i].min || values[i] > CONTROLS[i].max)
                 throw new IOException("Invalid engine setting");
+        }
+        if (engine != engine.supported() && engine.supported().points()) {
+            NoutSamplePatch source = new NoutSamplePatch(engine, values, null, false);
+            NoutSamplePatch replacement = source.engineDefaults(engine.supported());
+            if (parameters > POSITION) replacement = replacement.with(POSITION, values[POSITION]);
+            if (engine == Engine.SPECTRAL) {
+                replacement = replacement.with(SIZE, Math.max(8, Math.min(240, values[SIZE])))
+                        .with(DENSITY, Math.max(1, Math.min(40, values[DENSITY])));
+            }
+            return replacement;
         }
         if (engine.legacyDirect()) {
             values[PLAY] = engine.ordinal();

@@ -23,7 +23,17 @@ final class RoutPercussionMix {
         REVERB("REVERB", "REVERB",
                 percent("RETURN", 45), new Parameter("DECAY MS", 120, 8000, 1350),
                 percent("TONE", 55), percent("WIDTH", 80),
-                new Parameter("TYPE", 1, "PLATE", "ROOM"), new Parameter("PRE-DELAY MS", 0, 100, 0));
+                new Parameter("TYPE", 1, "PLATE", "ROOM"), new Parameter("PRE-DELAY MS", 0, 100, 0)),
+        ROTARY("ROTARY", "ROTARY",
+                new Parameter("CROSS PAN", -100, 100, -100), new Parameter("RATE", 0, 800, 80),
+                percent("DEPTH", 70), percent("SPREAD", 100), new Parameter("RAMP MS", 50, 8000, 350),
+                new Parameter("BALANCE", -100, 100, 0), new Parameter("CROSSOVER HZ", 250, 2000, 800), percent("MIX", 0)),
+        TAPE("TAPE", "TAPE",
+                new Parameter("FORMAT", 0, "2″", "1″", "½″", "¼″", "⅛″"), percent("REC LEVEL", 10),
+                percent("AGE", 0), percent("CRINKLE", 0), percent("MECHANICS", 5),
+                percent("INERTIA", 0), new Parameter("HISS", -84, -54, -72), percent("MIX", 0));
+
+        boolean stereoInsert() { return this == ROTARY || this == TAPE; }
 
         final String label, shortLabel;
         final Parameter[] parameters;
@@ -57,7 +67,9 @@ final class RoutPercussionMix {
         }
     }
 
-    static final Bus[] BUSES = Bus.values();
+    // Only these four have per-path sends in the existing mixer and scene format.
+    static final Bus[] BUSES = {Bus.DRUM, Bus.DUCK, Bus.DELAY, Bus.REVERB};
+    static final Bus[] ALL_EFFECTS = Bus.values();
     private static final float[] BEAT_MULTIPLIERS = {.25f, .5f, .75f, 1, 1.5f, .125f, 2};
     private static final int[] VERSION_15_FIELDS = {4, 5, 5, 4};
 
@@ -70,8 +82,8 @@ final class RoutPercussionMix {
         private final int[][] values;
 
         private Settings() {
-            values = new int[BUSES.length][];
-            for (Bus bus : BUSES) {
+            values = new int[ALL_EFFECTS.length][];
+            for (Bus bus : ALL_EFFECTS) {
                 int[] row = new int[bus.parameters.length];
                 for (int i = 0; i < row.length; i++) row[i] = bus.parameters[i].initial;
                 values[bus.ordinal()] = row;
@@ -95,13 +107,19 @@ final class RoutPercussionMix {
             return this == other || Arrays.deepEquals(values, other.values);
         }
 
-        void write(DataOutputStream out) throws IOException {
-            for (int[] row : values) for (int value : row) out.writeShort(value);
+        boolean usesStereoInserts() {
+            return !Arrays.equals(values[Bus.ROTARY.ordinal()], DEFAULT.values[Bus.ROTARY.ordinal()])
+                    || !Arrays.equals(values[Bus.TAPE.ordinal()], DEFAULT.values[Bus.TAPE.ordinal()]);
         }
 
-        static Settings read(DataInputStream in, boolean original) throws IOException {
+        void write(DataOutputStream out, boolean includeInserts) throws IOException {
+            for (Bus bus : includeInserts ? ALL_EFFECTS : BUSES)
+                for (int value : values[bus.ordinal()]) out.writeShort(value);
+        }
+
+        static Settings read(DataInputStream in, boolean original, boolean includeInserts) throws IOException {
             Settings settings = new Settings();
-            for (Bus bus : BUSES) {
+            for (Bus bus : includeInserts ? ALL_EFFECTS : BUSES) {
                 int fields = original ? VERSION_15_FIELDS[bus.ordinal()] : bus.parameters.length;
                 for (int i = 0; i < fields; i++) {
                     Parameter parameter = bus.parameters[i];

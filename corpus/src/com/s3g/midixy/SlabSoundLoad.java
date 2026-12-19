@@ -49,17 +49,16 @@ final class SlabSoundLoad {
             case PULSAR:
                 int clock = p.values[PULSE_RATE] == 0 ? DENSITY : PULSE_RATE;
                 return scale(scale(p, clock, amount), FORM, -amount);
-            case SPECTRAL:
-                return shift(scale(p, SIZE, amount), SPREAD, 30 * amount);
             case MOTION: return scale(shift(p,SCAN_RATE,35*amount),MOTION_SPAN,amount);
             case WAVESETS: return shift(shift(p,CYCLES,6*amount),REPEATS,3*amount);
             case STOCHASTIC: return shift(shift(p,TIME_DEFORM,35*amount),AMP_DEFORM,-25*amount);
             case FORMANT: return shift(shift(p,FORM_SHIFT,8*amount),SCAN_RATE,30*amount);
-            case PARTIAL_TRAILS: return scale(shift(p,PARTIAL_COUNT,5*amount),DECAY,amount);
-            case PRISM:
-                return shift(shift(p, POSITION, 24 * amount), TILT, 32 * amount);
-            case MORPH:
-                return shift(shift(p, AMPLITUDE, 30 * amount), OFFSET, 30 * amount);
+            case SEAM: return shift(shift(p,TOLERANCE,125*amount),PAIR_PULL,28*amount);
+            case SHEAR: return shift(shift(p,REACH,160*amount),FAN_SPREAD,50*amount);
+            case DENDRITE: return shift(shift(p,INTERVAL_SCALE,40*amount),GROW_SPACING,25*amount);
+            case STIPPLE: return shift(shift(p,CLUMP,5*amount),CONTRAST,30*amount);
+            case ETCH: return shift(shift(p,RANK_STEP,3*amount),BEND,7*amount);
+            case SPALL: return shift(shift(p,SPACING,20*amount),BAND_WIDTH,40*amount);
             default: return p;
         }
     }

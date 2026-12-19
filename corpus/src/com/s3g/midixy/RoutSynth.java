@@ -125,10 +125,10 @@ final class RoutSynth {
     NoutSamplePatch samplePatch(int lane) { return samplePatches[spectralPath(lane) ? 1 : 0][lane]; }
 
     void setSamplePatch(int lane, NoutSamplePatch patch) {
-        int domain = patch.engine.spectral() ? 1 : 0;
+        int domain = patch.engine.points() ? 1 : 0;
         assignedSounds[domain] |= 1 << lane;
         samplePatches[domain][lane] = patch;
-        if (!spectralMode && patch.engine.spectral()) migratedSpectralPaths |= 1 << lane;
+        if (!spectralMode && patch.engine.points()) migratedSpectralPaths |= 1 << lane;
         else migratedSpectralPaths &= ~(1 << lane);
     }
 
@@ -138,7 +138,7 @@ final class RoutSynth {
 
     void inferLegacyAssignments() {
         for (int domain = 0; domain < 2; domain++) {
-            NoutSamplePatch initial = domain == 0 ? NoutSamplePatch.SAMPLE : NoutSamplePatch.PRISM;
+            NoutSamplePatch initial = domain == 0 ? NoutSamplePatch.SAMPLE : NoutSamplePatch.STIPPLE;
             for (int lane = 0; lane < GestureEngine.LANES; lane++)
                 if (!initial.same(samplePatches[domain][lane])) assignedSounds[domain] |= 1 << lane;
         }
@@ -152,18 +152,18 @@ final class RoutSynth {
     }
 
     void migrateSamplePatches(boolean legacyGrain, NoutSamplePatch[] slices, NoutSamplePatch[] grains) {
-        spectralMode = legacyGrain && Arrays.stream(grains).allMatch(patch -> patch.engine.spectral());
+        spectralMode = legacyGrain && Arrays.stream(grains).allMatch(patch -> patch.engine.points());
         for (int path = 0; path < GestureEngine.LANES; path++) {
-            if (grains[path].engine.spectral()) {
+            if (grains[path].engine.points()) {
                 samplePatches[1][path] = grains[path];
                 if (legacyGrain && !spectralMode) migratedSpectralPaths |= 1 << path;
             }
-            samplePatches[0][path] = legacyGrain && !grains[path].engine.spectral() ? grains[path] : slices[path];
+            samplePatches[0][path] = legacyGrain && !grains[path].engine.points() ? grains[path] : slices[path];
         }
     }
 
     int adjacentPartner(int cell, NoutSamplePatch patch) {
-        if (corpus == null || !corpus.populated(cell) || !patch.usesPartner() || patch.values[NoutSamplePatch.PARTNER] >= 0) return -1;
+        if (corpus == null || !corpus.populated(cell) || !patch.usesPartner() || patch.partnerChoice() >= 0) return -1;
         geometry.updateSites(this);
         int best = cell;
         float nearest = Float.MAX_VALUE;
@@ -234,7 +234,7 @@ final class RoutSynth {
 
     RoutSynth() {
         Arrays.fill(samplePatches[0], NoutSamplePatch.SAMPLE);
-        Arrays.fill(samplePatches[1], NoutSamplePatch.PRISM);
+        Arrays.fill(samplePatches[1], NoutSamplePatch.STIPPLE);
         java.util.Arrays.fill(cellX, DEFAULT_SITE);
         java.util.Arrays.fill(cellY, DEFAULT_SITE);
         java.util.Arrays.fill(lastNote, REST);

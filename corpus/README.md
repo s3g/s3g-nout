@@ -26,29 +26,35 @@ Move or resize regions with **MOVE CELLS**. The Field shades its cells using the
 
 ## Cell transitions
 
-Open **SOUND → EDIT → engine tab → SOURCE** for the selected path. **CELL FADE** sets the transition between playable cells. **AUTO** uses the selected engine's usual handoff. Set **1–500 ms** to control the overlap of sample readers or ease between spectra in PRISM and MORPH. Short one-shots can finish before that time. **JOIN** still applies when you leave a playable cell for a rest or lift off. **BLUR** continues to smooth the spectral engine within a cell.
+Open **SOUND → EDIT → engine tab → SOURCE** for the selected path. **CELL FADE** sets the transition between playable cells. **AUTO** uses the selected engine's usual handoff. Set **1–500 ms** to adjust the handoff. TIME engines can overlap sample readers. In SPECTR, active grains finish as new grains begin on the next plate. Short one-shots can finish before that time. **JOIN** still applies when you leave a playable cell for a rest or lift off.
 
 ## TIME engines
 
 - **SAMPLE** reads the selected region in Forward, Reverse, Loop, or Ping Pong. Variation chooses how nearby fragments are selected. Position and Field set the source window and Join controls the fades.
-- **GRAINS** has Scan, Freeze, Cloud and Slice source modes. Choose a window, density, overlap limit and stereo spread. Cloud controls vary origin, pitch, direction, duration and level. The Process page adds Stutter, Shrink, Doublets and level-sorted fragment playback.
-- **WEAVE** plays up to four long overlapping layers. Layers can loop inside their source region. Set length, envelope shape, edge fade, stereo spread, origin phase, scan speed and variation.
+- **GRAINS** has Scan, Freeze, Cloud and Slice source modes. Choose a window, density and stereo spread. Overlap sets grain length to 0.5×–4× the interval between starts, or Free for manual Size. Quality sets the voice limit. Cloud controls vary origin, pitch, direction, duration and level. The Process page adds Stutter, Shrink, Doublets and level-sorted fragment playback.
+- **WEAVE** plays up to four long overlapping layers. Overlap sets their spacing from 0.5× to 4×, including fractional layers. Each window can loop inside its source region. Set length, envelope shape, edge fade, stereo spread, origin phase, scan speed and variation.
 - **PULSAR** has independent pulse-rate and formant controls. Source span, pulse shape, skew, burst, omission and jitter give the pulse train different rhythms and timbres.
 
-- **MOTION** moves a short playback window through a plate. Use Clock for autonomous movement or Gesture to steer with the horizontal position of a path. Motor gates the windows into pulses.
-- **WAVESETS** reads groups of waveform cycles between rising zero crossings. **REPEATS** stretches a group before playback advances.
-- **STOCHASTIC** continuously deforms the timing and amplitude of the recorded waveform between bounded random points.
-- **FORMANT** separates note pitch and formant shift using overlapping windows aligned to the local voice period.
+- **MOTION** moves a short playback window through a plate. Use Clock for autonomous movement or Gesture to steer with the horizontal position of a path. In Packets and Motor, a fixed Overlap follows Packet Rate. Free uses Window and Duty.
+- **WAVESETS** reads groups of waveform cycles between rising zero crossings. **REPEATS** stretches a group before playback advances. **INTERPOLATE** blends toward the next cycle over the repeats. **TELESCOPE** layers cycle shapes into one period.
+- **STOCHASTIC** offers Walk for continuous speed and level deformation and Mutate for a repeating Attack or Body fragment. Mutate reshapes 16 time and amplitude breakpoints. Evolve at 0 Hz holds the current shape. Listen lets each path settle as it becomes prominent in its bank.
+- **FORMANT** separates note pitch and formant shift using windows of 1×–3× the local pitch interval, with 2× as the original setting.
 
 Grains and Weave also offer **SPLICE**. Choose **Next Attack** or **Next Body** for landmark-timed handoffs, and **Max Wait** to limit how long a crossing can be held.
 
 ## SPECTRAL engines
 
-- **SPECTRAL** makes a short, seamless waveform from a strong spectral frame in each fragment. Its overlapping events can select nearby fragments as a path moves.
-- **PRISM** resynthesizes a series of frames from each fragment. Scan moves through the frames, Freeze holds one, Amp Hold retains its amplitude spectrum, Freq Hold retains its frequencies, and Accumulate carries energy forward. Blur, Decay, Tilt and Smear shape the result.
-- **MORPH** resynthesizes a blend of the current fragment and a partner cell. Set **PARTNER** to a numbered cell or use the nearest similar fragment. Morph blends amplitude and frequency independently. Imprint applies the partner's spectral envelope to the current fragment.
+Open **SPECTR → SOUND → BROWSE** to choose a sound for the selected path.
 
-- **PARTIAL TRAILS** tracks up to 16 spectral peaks per path. **MATCH** sets pitch tolerance, **BLUR** controls glide, and **DECAY** carries departing partials into the next plate.
+- **STIPPLE** separates the recording into frequency groups and scatters them as discrete grains.
+- **ETCH** picks measured resonances and sounds them in short ascending, descending, bouncing or shuffled figures.
+- **SPALL** listens for changes in a plate’s spectral bands and articulates the strongest change as a burst of short grains.
+
+- **SEAM** compares a plate with its neighbor and plays matching or contrasting spectral grains at their shared edge.
+- **SHEAR** opens the low and high regions of a sound into a pressure-controlled fan of grains.
+- **DENDRITE** uses the interval between two measured resonances to grow a branching figure.
+
+Each engine has eight dedicated parameters and a shared Grains page for Position, Pitch, Density, Size, Window and Overlap. Free uses the saved grain size. Factors from 0.5× to 4× follow the interval between attacks. Older spectral assignments open with Stipple, Etch or Spall. Clips and paths carry over. **SELFSIM** remains available under **Sound → Transform**. See the [Sound manual](../docs/sound.html#engines) for playing examples and parameter descriptions.
 
 ## Build and verify
 

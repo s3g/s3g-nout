@@ -232,7 +232,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
     private Button midiBankMode, percBankMode, synthBankMode, percTempo, percOutput, movePercussionNodes, undoButton;
     private Button synthRoot, synthScale, synthOctave, synthRange, synthOutput, synthTempo;
     private Button synthCellEdit, synthEdit, synthBrowse, synthInput, percEdit, percBrowse;
-    private Button synthDelay, synthReverb, synthEnsemble, synthDrive;
+    private Button synthDelay, synthReverb, synthEnsemble, synthDrive, synthRotary, synthTape, tapeBrakeButton;
     private LinearLayout synthCellControls, synthPitchControls, synthSoundControls, synthEffectsControls;
     private final Button[] synthTabs = new Button[PercPage.values().length];
     private SeekBar synthSize;
@@ -258,7 +258,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
     private UpperSlider driftAmount, driftSettle;
     private int selectedSynthCell;
     private final Button[] percTabs = new Button[PercPage.values().length];
-    private final Button[] effectTabs = new Button[RoutPercussionMix.BUSES.length];
+    private final Button[] effectTabs = new Button[RoutPercussionMix.ALL_EFFECTS.length];
     private final Button[] mixerNodes = new Button[RoutPercussion.PADS];
     private LinearLayout percNodes, percSoundControls, percEffectControls;
     private boolean editingTempo;
@@ -639,6 +639,8 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
     }
 
     @Override protected void onStop() {
+        percussionAudio.tapeBrake = false;
+        updateTapeBrake();
         stopRecording();
         stopWebShare();
         clearChain();
@@ -940,21 +942,28 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
             if (drift) percussionAudio.plateLevels.drive(index * GestureEngine.LANES + path, path, synth.drift, synth);
             int velocity = note < 0 ? 0 : bank.synthVelocity(lane);
             NoutSamplePatch playing = synth.playingPatch(path, now, index == activeBank && recordingClip);
-            int contact = bank.drawCrossing(lane, note - RoutSynth.FIRST_CELL, playing.edgeAmplitude());
-            int crossing = synth.blendCrossings ? contact : 0;
             int cell = note - RoutSynth.FIRST_CELL;
-            boolean followEdge = contact != 0 && playing.edgeAmplitude() && playing.values[NoutSamplePatch.PARTNER] < 0;
-            int adjacent = followEdge ? RoutSynthGeometry.crossingCell(contact) : synth.adjacentPartner(cell, playing);
-            int edgePartner = -1;
-            if (crossing != 0) {
-                edgePartner = followEdge ? cell : synth.adjacentPartner(RoutSynthGeometry.crossingCell(crossing), playing);
-            }
+            boolean seam = playing.engine == NoutSamplePatch.Engine.SEAM;
+            int contact = bank.drawCrossing(lane, cell, seam);
+            int crossing = synth.blendCrossings && !seam ? contact : 0;
+            int adjacent = seam && contact != 0 && playing.partnerChoice() < 0
+                    ? RoutSynthGeometry.crossingCell(contact) : synth.adjacentPartner(cell, playing);
+            int edgePartner = crossing == 0 ? -1 : synth.adjacentPartner(RoutSynthGeometry.crossingCell(crossing), playing);
+            float gesture = .5f;
+            if (playing.engine.points()) {
+                boolean draw = bank.drawsMaterial(lane);
+                gesture = -1;
+                if (draw && synth.corpus != null && synth.corpus.populated(cell)) {
+                    synth.geometry.updateSites(synth);
+                    gesture=GestureEngine.clamp(.5f+(lane.current.x-synth.geometry.siteX[cell])*synth.aspect
+                            / Math.max(.001f,synth.geometry.spacing[cell]));
+                }
+            } else if (playing.engine == NoutSamplePatch.Engine.MOTION && playing.values[NoutSamplePatch.MOTION_DRIVE] == 1)
+                gesture=lane.current.x;
             percussionAudio.material(index * GestureEngine.LANES + path, synth.corpus,
                     note - RoutSynth.FIRST_CELL, velocity, lane.articulation(), lane.pathArticulation, lane.current.z,
                     playing, modulationMixer.synthRoute(index, path, synth.routes[path]),
-                    adjacent, crossing, edgePartner,
-                    playing.edgeAmplitude() ? RoutSynthGeometry.crossingShare(contact) * 2 : 0,
-                    playing.engine == NoutSamplePatch.Engine.MOTION && playing.values[NoutSamplePatch.MOTION_DRIVE] == 1 ? lane.current.x : .5f);
+                    adjacent, crossing, edgePartner, seam ? 2 * RoutSynthGeometry.crossingShare(contact) : 0, gesture);
             if (index == activeBank && path == sampleEditorLane) {
                 for (NoutSoundField field : sampleFields) if (field != null) field.show(playing);
                 if (sampleEnvelopePlot != null) sampleEnvelopePlot.update(playing);
@@ -2740,6 +2749,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         int motionCell = -1, transfer = 80, variation = 1, contour;
         int[] learningCells;
         static final int PICK_PLATE = 0, PICK_IR = 1, PICK_MOTION = 2, PICK_LEARN = 3;
+        int match=65;
         NoutTransform job;
         NoutCorpus built;
 
@@ -2776,7 +2786,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
                 int motion = motionCell < 0 ? -1 : source.neighbor(motionCell, 0);
                 generation = new NoutTransform.Generation(motion, transfer, variation, contour, examples);
             }
-            return new NoutTransform(source, mode, families, stretch, blur, partials, wet, irMs, tail, ir, normalize, generation);
+            return new NoutTransform(source, mode, families, stretch, mode==NoutTransform.SELFSIM ? match : blur, partials, wet, irMs, tail, ir, normalize, generation);
         }
         void clearBody() {
             while (panel.getChildCount() > 2) panel.removeViewAt(2);
@@ -2827,6 +2837,9 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
                 });
                 body.addView(label("IR · " + irLabel,13,MUTED));
                 addUpperSlider(body,"IR LENGTH",1,2000,irMs,v->v+" ms",v->{irMs=v; changed();},false).enableReset(500);
+                addUpperSlider(body,"WET MIX",0,100,wet,v->v+"%",v->{wet=v; changed();},false).enableReset(75);
+            } else if (mode == NoutTransform.SELFSIM) {
+                addUpperSlider(body,"MATCH",0,100,match,v->v+"%",v->{match=v; changed();},false).enableReset(65);
                 addUpperSlider(body,"WET MIX",0,100,wet,v->v+"%",v->{wet=v; changed();},false).enableReset(75);
             } else if (mode == NoutTransform.BREED || mode == NoutTransform.LEARN) {
                 if (mode == NoutTransform.BREED) {
@@ -3290,6 +3303,11 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         }
 
         private void updateField(NoutSamplePatch playing) {
+            if (NoutEnginePages.automatic(playing, parameter)) {
+                showValue("AUTO", 0, false, Float.NaN);
+                showFocus(false, false, false);
+                return;
+            }
             int base = material.samplePatch(lane).values[parameter];
             int live = playing.values[parameter];
             int travel = NoutEnginePages.sliderTravel(playing.engine, parameter);
@@ -3335,9 +3353,19 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         }
 
         @Override void choose() {
-            menu().setTitle(control.label).setSingleChoiceItems(control.choices,
-                    material.samplePatch(lane).values[parameter], (dialog, value) -> {
-                        if (applyValue(value, true)) finishChange();
+            int value = material.samplePatch(lane).values[parameter];
+            int selected = value;
+            int[] order = parameter == NoutSamplePatch.LAYERS ? NoutSamplePatch.WEAVE_MENU_ORDER : null;
+            String[] names = control.choices;
+            if (order != null) {
+                names = new String[order.length];
+                for (int i = 0; i < order.length; i++) {
+                    names[i] = control.display(order[i]);
+                    if (order[i] == value) selected = i;
+                }
+            }
+            menu().setTitle(control.label).setSingleChoiceItems(names, selected, (dialog, row) -> {
+                        if (applyValue(order == null ? row : order[row], true)) finishChange();
                         showSampleEditor(parameter);
                     }).setNegativeButton("Cancel", null).show();
         }
@@ -3367,11 +3395,8 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
     }
 
     static String sampleParameterName(NoutSamplePatch.Engine engine, int parameter) {
-        if (parameter == NoutSamplePatch.DENSITY
-                && engine == NoutSamplePatch.Engine.SPECTRAL) return "RATE";
         if (engine == NoutSamplePatch.Engine.MOTION && parameter == NoutSamplePatch.JITTER) return "JITTER";
         if (engine == NoutSamplePatch.Engine.MOTION && parameter == NoutSamplePatch.MOTOR_RATE) return "PACKET RATE";
-        if (parameter == NoutSamplePatch.AMPLITUDE && engine == NoutSamplePatch.Engine.MORPH) return "AMP / IMPRINT";
         return NoutSamplePatch.CONTROLS[parameter].label;
     }
 
@@ -3886,7 +3911,14 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
     private Button addOutputButton(LinearLayout page, Runnable open) {
         LinearLayout row = controlPanel(LinearLayout.HORIZONTAL);
         Button output = action(row, "Output", open);
-        row.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 4));
+        if (page == synthEffectsControls) {
+            synthRotary = action(row, "Rotary", () -> showPercussionEffect(RoutPercussionMix.Bus.ROTARY));
+            synthTape = action(row, "Tape", () -> showPercussionEffect(RoutPercussionMix.Bus.TAPE));
+        } else {
+            addPercussionEffectButton(row, RoutPercussionMix.Bus.ROTARY);
+            addPercussionEffectButton(row, RoutPercussionMix.Bus.TAPE);
+        }
+        row.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 2));
         addPanelBelow(page, row, -1);
         return output;
     }
@@ -4193,7 +4225,9 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         LinearLayout panel = makeUpperPanel(bus == RoutPercussionMix.Bus.DUCK ? "DUCK" : bus.label,
                 this::closeUpperPanel);
         editingBus = bus;
-        String hint = bus == RoutPercussionMix.Bus.DUCK
+        String hint = bus == RoutPercussionMix.Bus.TAPE ? "Shared stereo tape after Rotary. X brakes or restarts the tape when Inertia and Mix are up."
+                : bus == RoutPercussionMix.Bus.ROTARY ? "Shared stereo cabinet before Tape. Raise Mix to hear the horn and drum."
+                : bus == RoutPercussionMix.Bus.DUCK
                 ? "Raise KEY on the foreground nodes. Their hits duck the other nodes and their sends."
                 : melodic ? "Set each path’s send in SENDS."
                 : "Raise this effect’s send for a node in PERC → SENDS.";
@@ -4203,7 +4237,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
             int[] order = bus == RoutPercussionMix.Bus.DELAY && parameter.choices != null
                     ? new int[] {5, 0, 1, 2, 3, 4, 6} : null;
             controls.add(new RoutFxEditor.Control(parameter, () -> percEffects.value(bus, field),
-                    value -> changePercussionEffect(bus, field, value), value -> formatEffect(parameter, value),
+                    value -> changePercussionEffect(bus, field, value), value -> formatEffect(bus, parameter, value),
                     () -> bus != RoutPercussionMix.Bus.DRUM || field != 5 || percEffects.value(bus, 4) != 0, order));
         }
         addFxEditor(panel, bus.label, hint, controls);
@@ -4224,11 +4258,47 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         }
         LinearLayout actions = controlPanel(LinearLayout.HORIZONTAL);
         action(actions, "Play / Pause", this::toggleControllerTransport);
+        if (editingBus == RoutPercussionMix.Bus.TAPE) {
+            tapeBrakeButton = action(actions, "Brake tape", () -> handleTapeBrake(true));
+            updateTapeBrake();
+        }
         action(actions, "Reset", fxEditor::reset);
         addPanelBelow(panel, actions, -1);
     }
 
-    private static String formatEffect(RoutPercussionMix.Parameter parameter, int value) {
+    boolean handleTapeBrake(boolean press) {
+        if (tapeBrakeButton == null) return false;
+        if (press && tapeBrakeButton.isEnabled()) {
+            percussionAudio.tapeBrake = !percussionAudio.tapeBrake;
+            updateTapeBrake();
+        }
+        return true;
+    }
+
+    private void updateTapeBrake() {
+        if (tapeBrakeButton == null) return;
+        boolean available = percEffects.value(RoutPercussionMix.Bus.TAPE, 5) > 0
+                && percEffects.value(RoutPercussionMix.Bus.TAPE, 7) > 0;
+        if (!available) percussionAudio.tapeBrake = false;
+        setText(tapeBrakeButton, percussionAudio.tapeBrake ? "RUN TAPE" : "BRAKE TAPE");
+        tapeBrakeButton.setEnabled(available);
+    }
+
+    private static String formatEffect(RoutPercussionMix.Bus bus, RoutPercussionMix.Parameter parameter, int value) {
+        if (bus == RoutPercussionMix.Bus.TAPE) {
+            if (parameter.label.equals("HISS")) return value == -84 ? "OFF" : value + " dBFS";
+            if (parameter.label.equals("INERTIA")) return value == 0 ? "OFF" : SlabTape.inertiaMs(value) + " ms";
+        }
+        if (bus == RoutPercussionMix.Bus.ROTARY) {
+            if (parameter.label.equals("RATE")) return String.format(Locale.US, "%.2f Hz", value * .01);
+            if (parameter.label.equals("CROSS PAN")) {
+                if (value == -100) return "NORMAL";
+                if (value == 0) return "MONO";
+                if (value == 100) return "SWAP";
+            }
+            if (parameter.label.equals("BALANCE"))
+                return value == 0 ? "EVEN" : Math.abs(value) + "% " + (value < 0 ? "DRUM" : "HORN");
+        }
         if (parameter.label.endsWith(" MS")) return value + " ms";
         if (parameter.label.endsWith(" DB")) return value + " dB";
         if (parameter.label.endsWith(" HZ")) return value + " Hz";
@@ -4239,6 +4309,8 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         switch (bus) {
             case DRUM: return new int[] {4, 1, 5, 2, 6, 7, 3, 0};
             case DUCK: return new int[] {7, 0, 1, 2, 3, 4, 5, 6};
+            case ROTARY:
+            case TAPE: return new int[] {0, 1, 2, 3, 4, 5, 6, 7};
             case DELAY: return new int[] {1, 2, 3, 4, 0};
             default: return new int[] {4, 1, 5, 2, 3, 0};
         }
@@ -4251,6 +4323,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
 
     private void updatePercussionEffects() {
         percussionAudio.configureEffects(percEffects, tempoClock.bpm);
+        updateTapeBrake();
     }
 
     private String outputTitle() { return "OUTPUT  /  BANK " + RoutPercussion.bankName(activeBank); }
@@ -4538,6 +4611,10 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
 
     void closeUpperPanel() {
         if (upperPanel == null) return;
+        if (tapeBrakeButton != null) {
+            tapeBrakeButton = null;
+            percussionAudio.tapeBrake = false;
+        }
         if (configuringSieve) {
             configuringSieve = false;
             sievePreview = null;
@@ -5045,10 +5122,12 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
         for (PercPage page : PercPage.values()) {
             PanelStyle.tab(percTabs[page.ordinal()], page == percPage, PanelStyle.ACCENT);
         }
-        for (RoutPercussionMix.Bus bus : RoutPercussionMix.BUSES) {
+        for (RoutPercussionMix.Bus bus : RoutPercussionMix.ALL_EFFECTS) {
             PanelStyle.tab(effectTabs[bus.ordinal()], bus == editingBus, PanelStyle.ACCENT);
         }
         if (synthDelay != null) {
+            PanelStyle.tab(synthRotary, editingBus == RoutPercussionMix.Bus.ROTARY, PanelStyle.ACCENT);
+            PanelStyle.tab(synthTape, editingBus == RoutPercussionMix.Bus.TAPE, PanelStyle.ACCENT);
             PanelStyle.tab(synthDelay, editingBus == RoutPercussionMix.Bus.DELAY, PanelStyle.ACCENT);
             PanelStyle.tab(synthReverb, editingBus == RoutPercussionMix.Bus.REVERB, PanelStyle.ACCENT);
             PanelStyle.tab(synthEnsemble, editingSynthEffect == SynthEffect.ENSEMBLE, PanelStyle.ACCENT);
@@ -5372,7 +5451,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
                 showAudioOutput();
                 break;
             case EFFECT:
-                if (!melodic || view.bus == RoutPercussionMix.Bus.DELAY || view.bus == RoutPercussionMix.Bus.REVERB) {
+                if (!melodic || view.bus.stereoInsert() || view.bus == RoutPercussionMix.Bus.DELAY || view.bus == RoutPercussionMix.Bus.REVERB) {
                     showPercussionEffect(view.bus);
                 }
                 break;
@@ -8432,6 +8511,7 @@ public final class GestureActivity extends Activity implements RoutModEditor.Hos
             getPreferences(MODE_PRIVATE).edit().putInt("globalBpm", tempoClock.bpm)
                     .putInt("percMaster", masterLevel).apply();
         }
+        percussionAudio.tapeBrake = false;
         percEffects = scene.effects;
         updatePercussionEffects();
         for (int i = 0; i < banks.length; i++) {

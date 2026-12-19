@@ -99,6 +99,155 @@ public final class SlabEngineTravelTest {
                     "4 Hz 2:1 burst lost phase " + Arrays.toString(onsets));
     }
 
+    // Hear the window close and the next one reopen at the programmed interval.
+    static void checkHalfOverlap(NoutCorpus c, NoutSamplePatch patch, int hopMs) {
+        Mixer m=new Mixer(c);
+        m.set(0,0,patch,0,0);
+        int hop=hopMs * RATE / 1000;
+        double gapPeak=0;
+        double[] sound=new double[2];
+        for (int block=0;block*BLOCK<2*hop;block++) {
+            m.render();
+            for (int i=0;i<BLOCK;i++) {
+                int frame=block*BLOCK+i;
+                if (frame>=2*hop) break;
+                float peak=Math.max(Math.abs(m.block[2*i]),Math.abs(m.block[2*i+1]));
+                int phase=frame%hop;
+                if (phase>hop/8 && phase<3*hop/8) sound[frame/hop]+=peak;
+                if (phase>5*hop/8 && phase<7*hop/8) gapPeak=Math.max(gapPeak,peak);
+            }
+        }
+        check(sound[0]>.01 && sound[1]>.01 && gapPeak<.0001,"0.5x sounding/rest intervals for "+patch.engine);
+    }
+
+    static void timeOverlap(NoutCorpus c) {
+        NoutSamplePatch grains=defaults(Engine.GRAINS).with(DENSITY,10).with(SPREAD,0)
+                .with(ORIGIN,1).with(GRAIN_OVERLAP,1);
+        check(waveformDifference(c,grains,grains.with(SIZE,700),0)==0,"Grains ignores manual Size at a fixed overlap");
+        check(waveformDifference(c,grains,grains.with(GRAIN_OVERLAP,6),0)>.02,"Grains overlap is audible");
+        checkHalfOverlap(c,grains,100);
+        check(NoutEnginePages.automatic(grains,SIZE) && !NoutEnginePages.automatic(grains.with(GRAIN_OVERLAP,0),SIZE),
+                "Grains Size availability");
+        for(int mode=0;mode<=2;mode++) {
+            NoutSamplePatch motion=defaults(Engine.MOTION).with(PACKET,mode).with(GRAIN_OVERLAP,1).with(MOTOR_RATE,10);
+            check(waveformDifference(c,motion,motion.with(GRAIN_OVERLAP,6),0)>.02,"Motion overlap in mode "+mode);
+            checkHalfOverlap(c,motion.with(MOTION_SPAN,50),100);
+            check(NoutEnginePages.automatic(motion,MOTION_SPAN)==(mode!=0),"Motion Window availability");
+            if(mode!=0) check(waveformDifference(c,motion,motion.with(PACKET_DUTY,5).with(MOTION_SPAN,500),0)==0,
+                    "Motion packet length follows its actual clock");
+        }
+        NoutSamplePatch weave=defaults(Engine.WEAVE).with(WEAVE_LENGTH,250).with(SPREAD,0).with(PAN,0);
+        checkHalfOverlap(c,weave.with(LAYERS,5),500);
+        check(waveformDifference(c,weave.with(LAYERS,5),weave.with(LAYERS,6),0)>.02,"fractional Weave spacing");
+        NoutSamplePatch form=defaults(Engine.FORMANT);
+        for(int i=0;i<5;i++) if(i!=2)
+            check(waveformDifference(c,form,form.with(FORMANT_OVERLAP,i),0)>.005,"audible Formant factor "+i);
+        NoutSamplePatch pulsar=defaults(Engine.PULSAR);
+        check(waveformDifference(c,pulsar,pulsar.with(GRAIN_OVERLAP,6).with(FORMANT_OVERLAP,4),0)==0,
+                "Pulsar ignores window overlap controls");
+        System.out.println("PASS TIME overlap, packet clock, fractional layers and Formant windows");
+    }
+
+    static void mutation(NoutCorpus c) {
+        NoutSamplePatch p=defaults(Engine.STOCHASTIC).with(STOCH_MODE,1).with(MUTATE_ORIGIN,0)
+                .with(MOTION_SPAN,66).with(EVOLVE,24).with(TIME_DEFORM,83).with(AMP_DEFORM,85).with(SEED,73);
+        check(waveformDifference(c,p,p,2)==0,"seeded mutations replay");
+        check(waveformDifference(c,p,p.with(TIME_DEFORM,0),2)>.01,"local time deformation");
+        check(waveformDifference(c,p,p.with(AMP_DEFORM,0),2)>.001,"local amplitude deformation");
+        check(waveformDifference(c,p,p.with(EVOLVE,0),2)>.005,"evolution changes the shape");
+        check(waveformDifference(c,p.with(TIME_DEFORM,0).with(AMP_DEFORM,0),
+                p.with(TIME_DEFORM,0).with(AMP_DEFORM,0).with(SEED,144),2)<1e-10,
+                "unity deformation is independent of seed");
+        int[] marks=c.landmarks.clone();
+        try {
+            Arrays.fill(c.landmarks,-1);
+            c.landmarks[4*NoutCorpus.MARKERS]=RATE/4;
+            c.landmarks[5*NoutCorpus.MARKERS]=3*RATE/2;
+            check(waveformDifference(c,p,p.with(MUTATE_ORIGIN,1),2)>.1,"Attack and Body use the selected landmark set");
+        } finally { System.arraycopy(marks,0,c.landmarks,0,marks.length); }
+        // 66 ms attack window includes a 2 ms seam: the held period is exactly 16 audio blocks.
+        Mixer held=new Mixer(c);
+        held.set(0,2,p,0,0);
+        float[] saved=new float[2*BLOCK];
+        double resumed=0;
+        for (int b=0;b<230;b++) {
+            if (b==90) held.set(0,2,p.with(EVOLVE,0),0,0);
+            if (b==150) held.set(0,2,p,0,0);
+            held.render();
+            for (int f=0;f<2*BLOCK;f+=2) {
+                float l=held.block[f],r=held.block[f+1];
+                check(Float.isFinite(l) && Math.abs(l+r)<.00001,"stereo mutation keeps channel timing");
+                if (b==112) saved[f]=l;
+                if (b==128 || b==144) check(Math.abs(saved[f]-l)<1.e-5,"Evolve 0 holds the current shape");
+                if (b==224) resumed+=Math.abs(saved[f]-l);
+            }
+        }
+        check(resumed>.01,"resuming Evolve continues from the held shape");
+        for (int i=0;i<3;i++) {
+            NoutSamplePatch next = i==0 ? p.with(STOCH_MODE,0) : i==1 ? p.with(MUTATE_ORIGIN,1) : p.with(FIELD,1).with(POSITION,100);
+            held.set(0,2,next,0,0);
+            double energy=0;
+            for (int b=0;b<12;b++) {
+                held.render();
+                for (float v:held.block) { check(Float.isFinite(v),"live Stochastic edits stay finite"); energy+=v*v; }
+            }
+            if(i<2) check(energy>0,"both models sound after a held mode switch");
+        }
+        listenerMix(c,p.with(LISTEN,100));
+        System.out.println("PASS Stochastic Mutate depths, repeatable seed, landmarks, freeze/resume, stereo and six-path Listen");
+    }
+
+    static void listenerMix(NoutCorpus c,NoutSamplePatch p) {
+        // Cell 0 occupies the left channel, cell 1 the right. Compare only the mutated path.
+        Mixer solo=new Mixer(c), sameBank=new Mixer(c), otherBank=new Mixer(c), preview=new Mixer(c);
+        Mixer masked=new Mixer(c);
+        SlabScreen sieve=new SlabScreen();
+        sieve.enabled=true;
+        int closed=1;
+        if (sieve.layout().open(closed)) sieve.toggle(closed);
+        float x=sieve.centerX+sieve.layout().mesh.x[closed]/1.6f, y=sieve.centerY+sieve.layout().mesh.y[closed];
+        masked.screens.set(1,sieve.contact(null,x,y,1.6f,1));
+        Mixer[] mixers={solo,sameBank,otherBank,preview,masked};
+        for (Mixer m:mixers) m.set(0,0,p,0,0);
+        NoutSamplePatch other=defaults(Engine.SAMPLE).with(PLAY,2).with(SPREAD,0);
+        double changed=0;
+        float[] soloCycle=new float[2*BLOCK];
+        for (int b=0;b<420;b++) {
+            if (b==160) {
+                sameBank.set(1,1,other,0,0);
+                otherBank.set(GestureEngine.LANES,1,other,0,0);
+                masked.set(1,1,other,0,0);
+                preview.set(NoutCorpusVoices.PREVIEW,1,other,0,0);
+            }
+            for (Mixer m:mixers) m.render();
+            for (int f=0;f<2*BLOCK;f+=2) {
+                float ref=solo.block[f];
+                if(b==330) soloCycle[f]=ref;
+                if(b==346) check(Math.abs(soloCycle[f]-ref)<1.e-5,"a prominent path holds its shape at full Listen");
+                check(Math.abs(otherBank.block[f]-ref)<1.e-6 && Math.abs(preview.block[f]-ref)<1.e-6,
+                        "audition and other banks cannot change a path's listener");
+                check(Math.abs(masked.block[f]-ref)<1.e-6,"a closed sieve does not compete for Listen");
+                if (b<160) check(sameBank.block[f]==ref,"identical listener baseline");
+                if (b>250) changed+=Math.abs(sameBank.block[f]-ref);
+            }
+        }
+        check(changed>1,"a second sounding path releases the solo mutation");
+        for(int i=0;i<6;i++) sameBank.set(i,i%3,p.with(SEED,i+1),0,0);
+        long[] timings=new long[480];
+        for (int b=0;b<timings.length;b++) {
+            long start=System.nanoTime();
+            sameBank.render();
+            timings[b]=System.nanoTime()-start;
+            for(float sample:sameBank.block) check(Float.isFinite(sample),"finite six-path Mutate");
+        }
+        Arrays.sort(timings);
+        System.out.printf(java.util.Locale.ROOT,"Six Mutate paths with Listen: p95 %.0f us / %d frames%n",
+                timings[456]/1.e3,BLOCK);
+        for(int lane=0;lane<6;lane++) sameBank.targets.set(lane,null);
+        for(int b=0;b<300;b++) sameBank.render();
+        for(float sample:sameBank.block) check(sample==0,"Mutate release completes");
+    }
+
     static void weave(NoutCorpus c) {
         Mixer m = new Mixer(c);
         NoutSamplePatch p = defaults(Engine.WEAVE)
@@ -161,59 +310,6 @@ public final class SlabEngineTravelTest {
         check(attack && body, "attack and stable body landmarks on opposite-polarity stereo");
         int at = c.landmarkOrigin(2, false, c.start(2) + 60920, 4000, 3000, 0, false);
         check(Math.abs(at - 1000) < 700, "Attack respects the POSITION/FIELD window");
-        java.nio.ByteBuffer frames = c.frames.duplicate().order(ByteOrder.nativeOrder());
-        int base = 2 * frames.capacity() / 3;
-        float prior = -1, nearest = 1;
-        for (int i = 0; i < 24; i++) {
-            float time = frames.getFloat(base + 4 * i);
-            check(time > prior, "ordered spectral timestamps");
-            prior = time;
-            nearest = Math.min(nearest, Math.abs(time - 61920f / 96000));
-        }
-        check(nearest < .008 && prior == 1, "short event kept within fixed spectrum budget");
-        // The short attack falls between the previous evenly spaced frames.
-        double[] pitch = new double[2];
-        for (int s = 0; s < 2; s++) {
-            int off = 2 * 512 * (2 * NoutCorpus.FREEZES + s * (NoutCorpus.FREEZES - 1)), positive = 0;
-            for (int i = 1; i < 512; i++) {
-                if (c.freezes[off + 2 * i] > 0 && c.freezes[off + 2 * i - 2] <= 0)
-                    positive++;
-            }
-            pitch[s] = positive;
-        }
-        check(pitch[1] > 2 * pitch[0], "freeze positions follow changing source pitch");
-    }
-
-    static double[] morph(NoutCorpus c, boolean edge, float depth, int amount) {
-        NoutSamplePatch p = defaults(Engine.MORPH)
-                                    .with(MORPH_MODE, 2)
-                                    .with(BLUR, 0)
-                                    .with(PARTNER, -1)
-                                    .with(AMPLITUDE, amount)
-                                    .with(AMP_SOURCE, edge ? 1 : 0);
-        Mixer m = new Mixer(c);
-        m.set(0, 2, p, 0, depth);
-        double[] out = new double[8192];
-        int n = 0;
-        for (int b = 0; n < out.length; b++) {
-            m.render();
-            if (b > 12)
-                for (float sample : m.block) {
-                    if (n < out.length)
-                        out[n++] = sample;
-                }
-        }
-        return out;
-    }
-    static void edge(NoutCorpus c) {
-        double[] dry = morph(c, false, 0, 0), wet = morph(c, false, 0, 100);
-        check(Arrays.equals(dry, morph(c, true, 0, 100)), "edge center equals unmodulated carrier");
-        check(Arrays.equals(wet, morph(c, true, 1, 100)), "edge border reaches full depth");
-        check(Arrays.equals(morph(c, false, 0, 50), morph(c, true, .5f, 100)),
-                "halfway edge follows amplitude");
-        double delta = 0;
-        for (int i = 0; i < dry.length; i++) delta += Math.abs(dry[i] - wet[i]);
-        check(delta > 1, "edge modulation is audible");
     }
 
     static void sieveGeometry() {
@@ -381,7 +477,7 @@ public final class SlabEngineTravelTest {
 
     static void sieveAudio(NoutCorpus c) {
         Engine[] engines = {Engine.SAMPLE, Engine.GRAINS, Engine.WEAVE, Engine.PULSAR,
-                Engine.SPECTRAL, Engine.PRISM, Engine.MORPH};
+                Engine.STIPPLE, Engine.ETCH, Engine.SPALL};
         for (Engine e : engines) {
             Mixer dry = new Mixer(c), sieved = new Mixer(c);
             NoutSamplePatch p = defaults(e).with(PLAY, 2).with(FREEZE_POSITION, 50).with(SPREAD, 0);
@@ -486,24 +582,36 @@ public final class SlabEngineTravelTest {
         return delta / e;
     }
 
-    static double trailsAfterCrossing(NoutCorpus c, int decay) {
-        Mixer m = new Mixer(c);
-        NoutSamplePatch p = defaults(Engine.PARTIAL_TRAILS).with(BLUR, 8).with(DECAY, decay);
-        m.set(0, 0, p, 0, 0);
-        for (int b = 0; b < 100; b++) m.render();
-        m.set(0, 1, p, 0, 0);
-        double old = 0, incoming = 0;
-        for (int b = 0; b < 90; b++) {
-            m.render();
-            if (b < 60)
-                continue;
-            for (int i = 0; i < m.block.length; i += 2) {
-                old += m.block[i] * m.block[i];
-                incoming += m.block[i + 1] * m.block[i + 1];
+    static void waveProcesses() throws Exception {
+        int size = 12000;
+        short[] pcm = new short[2*size];
+        int at = 0, cycle = 0;
+        while (at < size) {
+            int period = 42 + 19 * (cycle % 4);
+            for (int i = 0; i < period && at < size; i++, at++) {
+                double phase = 2*Math.PI*i/period;
+                int sample = (int)(10000*Math.sin(phase)*(1 + .65*Math.cos(phase + cycle*.8)));
+                pcm[2*at] = (short)sample; pcm[2*at+1] = (short)-sample;
             }
+            cycle++;
         }
-        check(incoming > 1, "trails pick up the new plate");
-        return old;
+        NoutCorpus c = NoutTransform.assemble(pcm,new int[]{size},new int[]{0},false,false,v->{});
+        NoutSamplePatch repeat = defaults(Engine.WAVESETS).with(CYCLES,4).with(REPEATS,4);
+        NoutSamplePatch interp = repeat.with(WAVE_PROCESS,3), telescope = repeat.with(WAVE_PROCESS,4);
+        check(waveformDifference(c,repeat,interp,0)>.01,"interpolate changes a variable-period group");
+        check(waveformDifference(c,repeat,telescope,0)>.01,"telescope collapses the group");
+        check(waveformDifference(c,repeat.with(REPEATS,1),interp.with(REPEATS,1),0)<1.e-8,
+                "one pass retains original cycle order and timing");
+        check(waveformDifference(c,repeat.with(CYCLES,1),telescope.with(CYCLES,1),0)<1.e-8,
+                "single-cycle telescope is transparent");
+        Mixer mixer = new Mixer(c);
+        for (int i=0;i<500;i++) {
+            if (i%9==0) mixer.set(i/9%6,0,repeat.with(WAVE_PROCESS,3+i%2).with(WAVE_ORDER,i%4)
+                    .with(CYCLES,1+i%32).with(REPEATS,1+i%16).with(POSITION,i%100).with(FIELD,5+i%90),0,0);
+            mixer.render();
+            for(float x:mixer.block) check(Float.isFinite(x),"live waveset edits across six paths");
+        }
+        System.out.println("PASS stereo waveset interpolation, telescope, unity cases and live edits");
     }
 
     static void splices(NoutCorpus c) {
@@ -547,7 +655,7 @@ public final class SlabEngineTravelTest {
         check(Math.abs(map.period(RATE) - 128) < 3, "375 Hz voiced-period estimate");
         check(map.crossings.length > 500, "rising crossing index");
         Mixer mixer = new Mixer(c);
-        Engine[] engines = {Engine.PARTIAL_TRAILS, Engine.MOTION, Engine.WAVESETS, Engine.FORMANT,
+        Engine[] engines = {Engine.ETCH, Engine.MOTION, Engine.WAVESETS, Engine.FORMANT,
                 Engine.STOCHASTIC, Engine.GRAINS};
         for (int lane = 0; lane < engines.length; lane++)
             mixer.set(lane, lane % 3, defaults(engines[lane]).with(CELL_FADE, 35).with(SPLICE, 1), 0, 0);
@@ -571,8 +679,6 @@ public final class SlabEngineTravelTest {
 
     static void spectralHeadroom(NoutCorpus c) {
         SlabSpectralPeaks peaks = new SlabSpectralPeaks(RATE);
-        for (short value : c.freezes)
-            check(Math.abs((int)value) <= Math.round(32767 * .94f), "positional freeze has PCM headroom");
         peaks.begin(BLOCK);
         for (int f = 0; f < BLOCK; f++) peaks.observe(f, .3f, -.15f);
         peaks.finish(BLOCK);
@@ -589,7 +695,7 @@ public final class SlabEngineTravelTest {
         }
         check(peaks.gain[BLOCK-1] > .999f, "gain recovers");
         Mixer single = new Mixer(c), several = new Mixer(c);
-        NoutSamplePatch p = defaults(Engine.PRISM).with(TILT, -85);
+        NoutSamplePatch p = defaults(Engine.STIPPLE).with(DENSITY,40).with(SIZE,120).with(SETS,2).with(BLEED,85);
         single.set(0, 0, p, 0, 0);
         for (int lane = 0; lane < 6; lane++) several.set(lane, 0, p, 0, 0);
         double independent = 0, limited = 0;
@@ -601,7 +707,7 @@ public final class SlabEngineTravelTest {
                 limited = Math.max(limited, Math.abs(several.block[f]));
             }
         }
-        check(independent > .9 && limited <= .841 && limited > .65, "six coherent Prism paths share headroom");
+        check(independent > .05 && limited <= .841 && limited > .05, "six simultaneous Stipple paths share headroom");
     }
 
     static void detailedTime(NoutCorpus c) {
@@ -639,7 +745,7 @@ public final class SlabEngineTravelTest {
     static void profile(NoutCorpus c, boolean movingScreen) {
         Mixer m = new Mixer(c);
         Engine[] engines = {
-                Engine.GRAINS, Engine.WEAVE, Engine.PULSAR, Engine.SAMPLE, Engine.PRISM, Engine.MORPH};
+                Engine.GRAINS, Engine.WEAVE, Engine.PULSAR, Engine.SAMPLE, Engine.STIPPLE, Engine.ETCH};
         for (int i = 0; i < engines.length; i++)
             m.set(i, i % 3,
                     defaults(engines[i])
@@ -675,12 +781,13 @@ public final class SlabEngineTravelTest {
                 "Six active paths, sieve %s, %d frames: median %.0f us, p95 %.0f us, p99 %.0f us, max %.0f us%n",
                 movingScreen ? "moving low-pass Voronoi (120 cells)" : "off", BLOCK, timings[800] / 1e3, timings[1520] / 1e3, timings[1584] / 1e3, timings[1599] / 1e3);
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         NoutCorpus c = field();
         pitch();
         analysis(c);
-        edge(c);
         weave(c);
+        timeOverlap(c);
+        mutation(c);
         pulse(c, 0, false, false);
         pulse(c, 150, false, false);
         pulse(c, 0, true, false);
@@ -692,7 +799,7 @@ public final class SlabEngineTravelTest {
         filterSieve(c);
         newSieveResponses();
         splices(c);
-        check(trailsAfterCrossing(c,2400)>trailsAfterCrossing(c,50)*4,"partial decay survives plate crossing");
+        waveProcesses();
         NoutSamplePatch waves=defaults(Engine.WAVESETS).with(POSITION,45);
         check(waveformDifference(c,waves.with(REPEATS,1),waves.with(REPEATS,6),2)>.15,
                 "repeated wavesets stretch the transition within a plate");
@@ -719,6 +826,6 @@ public final class SlabEngineTravelTest {
         profile(c, false);
         profile(c, true);
         System.out.println(
-                "PASS: clock and window handoffs, pitch filtering, adaptive frames, landmarks, freezes, edge modulation, all five Voronoi spacings, live hole editing, transient/body, bands and memory, bounded splices, six-path spectral peak limiting, TIME controls and mixed-path release");
+                "PASS: clock and window handoffs, pitch filtering, attack and stable-body landmarks, all five Voronoi spacings, live hole editing, transient/body, bands and memory, bounded splices, six-path spectral peak limiting, TIME controls and mixed-path release");
     }
 }

@@ -954,10 +954,13 @@ final class GestureEngine {
         return drawCrossing(lane, cell, false);
     }
 
+    boolean drawsMaterial(Lane lane) {
+        return lane.gate && lane.keyNote == RoutSynth.REST && lane.playingKey == null
+                && (lane.pointer >= 0 || lane.keys == null) && !gridPlaysSynth(lane);
+    }
+
     int drawCrossing(Lane lane, int cell, boolean measureEdge) {
-        if ((!synth.blendCrossings && !measureEdge) || !lane.gate || synth.corpus == null || !synth.corpus.populated(cell)
-                || lane.keyNote != RoutSynth.REST || lane.playingKey != null
-                || (lane.pointer < 0 && lane.keys != null) || gridPlaysSynth(lane)) {
+        if ((!synth.blendCrossings && !measureEdge) || !drawsMaterial(lane) || synth.corpus == null || !synth.corpus.populated(cell)) {
             lane.crossingCorpus = null;
             return 0;
         }

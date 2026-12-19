@@ -51,7 +51,9 @@ final class NoutEnginePages {
     }
 
     static int sliderMax(Engine engine, int id) {
-        return engine == Engine.SPECTRAL && id == DENSITY ? 24 : CONTROLS[id].max;
+        if (engine.points() && id==SIZE) return 240;
+        if (engine.points() && id==DENSITY) return 40;
+        return CONTROLS[id].max;
     }
 
     static int sliderTravel(Engine engine, int id) {
@@ -90,7 +92,7 @@ final class NoutEnginePages {
                     new Page("PLAY", PLAY, VARIATION, PITCH, JOIN),
                     new Page("SOURCE", CELL_FADE, SPREAD, POSITION, FIELD)};
             case GRAINS: return new Page[]{
-                    new Page("GRAINS", ORIGIN, SIZE, DENSITY, PITCH, WINDOW, PAN),
+                    new Page("GRAINS", ORIGIN, SIZE, DENSITY, PITCH, WINDOW, GRAIN_OVERLAP, PAN),
                     new Page("SOURCE", CELL_FADE, SPREAD, POSITION, FIELD, SCAN_RATE, ADVANCE, REGIONS, PARTNER),
                     new Page("CLOUD", SPRAY, BIAS, PITCH_SPRAY, REVERSE_CHANCE, SIZE_VAR, LEVEL_VAR),
                     new Page("PROCESS", PROCESS, STRENGTH, SKEW, JITTER, QUALITY, SEED), new Page("SPLICE", SPLICE, SPLICE_WAIT)};
@@ -104,35 +106,42 @@ final class NoutEnginePages {
                     new Page("BURST", BURST, OMIT, JITTER, REVERSE_CHANCE, SEED),
                     new Page("SOURCE", CELL_FADE, SPREAD, POSITION, FIELD, SPRAY, BIAS, CELL_CLOCK)};
             case MOTION: return new Page[]{
-                    new Page("MOTION", MOTION_PATH, MOTION_DRIVE, SCAN_RATE, MOTION_SPAN),
+                    new Page("MOTION", MOTION_PATH, MOTION_DRIVE, SCAN_RATE, MOTION_SPAN, GRAIN_OVERLAP),
                     new Page("PACKETS / MOTOR", PACKET, MOTOR_RATE, PACKET_DUTY, JITTER, OUTER_RATE, MOTOR_DEPTH, SYMMETRY),
                     new Page("SOURCE", POSITION, FIELD, PITCH, CELL_CLOCK, CELL_FADE)};
             case WAVESETS: return new Page[]{
                     new Page("WAVESETS", CYCLES, REPEATS, WAVE_STRIDE, WAVE_ADVANCE, WAVE_ORDER, WAVE_PROCESS),
                     new Page("SOURCE", PITCH, POSITION, FIELD, CELL_FADE)};
             case STOCHASTIC: return new Page[]{
-                    new Page("STOCHASTIC", TIME_DEFORM, AMP_DEFORM, MOTION_SPAN, WALK_LAW, WALK_MEMORY, WALK_PULL, SEED),
-                    new Page("SOURCE", POSITION, FIELD, PITCH, CELL_FADE)};
+                    new Page("STOCHASTIC", STOCH_MODE, TIME_DEFORM, AMP_DEFORM, MOTION_SPAN, WALK_LAW, WALK_MEMORY, WALK_PULL, SEED),
+                    new Page("SOURCE", POSITION, FIELD, PITCH, CELL_FADE, MUTATE_ORIGIN, EVOLVE, LISTEN)};
             case FORMANT: return new Page[]{
-                    new Page("FORMANT", PITCH, FORM_SHIFT, EPOCH_TUNE, PERIOD_SMOOTH, EPOCH_ROUGH, EPOCH_SUB),
+                    new Page("FORMANT", PITCH, FORM_SHIFT, EPOCH_TUNE, PERIOD_SMOOTH, EPOCH_ROUGH, EPOCH_SUB, FORMANT_OVERLAP),
                     new Page("SOURCE", SCAN_RATE, POSITION, FIELD, CELL_FADE)};
-            case PARTIAL_TRAILS: return new Page[]{
-                    new Page("TRAILS", PARTIAL_COUNT, MATCH, BLUR, DECAY, PITCH),
-                    new Page("SOURCE", POSITION, FIELD, SCAN_RATE, CELL_FADE)};
-            case PRISM: return new Page[]{
-                    new Page("PRISM", PRISM_MODE, PITCH, BLUR, DECAY, TILT, SMEAR),
-                    new Page("SOURCE", CELL_FADE, POSITION, FIELD, SCAN_RATE, JOIN)};
-            case MORPH: return new Page[]{
-                    new Page("MORPH", MORPH_MODE, AMPLITUDE, FREQUENCY, PITCH, BLUR, AMP_SOURCE),
-                    new Page("SOURCE", CELL_FADE, PARTNER, OFFSET, POSITION, FIELD, SCAN_RATE, JOIN)};
-            default: return new Page[]{
-                    new Page("SPECTRAL", PITCH, SPREAD, SIZE, DENSITY, JOIN),
-                    new Page("SOURCE", CELL_FADE, FREEZE_POSITION)};
+            case SEAM: return new Page[]{new Page("COMPARE", SEAM_PARTNER, RELATION, TOLERANCE, COMPARE_DEPTH),
+                    new Page("PAIRS", PAIR_VOICES, PAIR_BIAS, PAIR_PULL, DRY_FLOOR), pointSource()};
+            case SHEAR: return new Page[]{new Page("READ", FAN_BANDS, PIVOT, REACH, SLOPE),
+                    new Page("FAN", FAN_ORDER, FAN_SPREAD, FAN_CURVE, FAN_RESIDUAL), pointSource()};
+            case DENDRITE: return new Page[]{new Page("SEED", PEAK_RANK, PARTNER_RANK, INTERVAL_SCALE, GROW_DIR),
+                    new Page("GROWTH", BRANCHES, GENERATIONS, GROW_SPACING, FALLOFF), pointSource()};
+            case STIPPLE: return new Page[]{new Page("PARTITION", SETS, CLUMP, SET_ORDER, SET_HOLD), new Page("MASK", RECAST, BLEED, POINT_FLOOR, CONTRAST), pointSource()};
+            case ETCH: return new Page[]{new Page("CONTOUR", CANDIDATES, CONTOUR, RANK_STEP, CHORD), new Page("TUNING", RANK_GAP, HARMONIZE, DIVISOR, BEND), pointSource()};
+            case SPALL: return new Page[]{new Page("CHANGE", LOOKBACK, POLARITY, CHANGE_GATE, BAND_WIDTH), new Page("BURST", SPLINTERS, SPACING, EROSION, BODY), pointSource()};
+            default: throw new IllegalArgumentException("Unavailable sample engine: " + engine);
         }
+    }
+
+    private static Page pointSource() { return new Page("GRAINS", POSITION, PITCH, DENSITY, SIZE, POINT_WINDOW, GRAIN_OVERLAP); }
+    static boolean automatic(NoutSamplePatch patch, int parameter) {
+        if (patch.values[GRAIN_OVERLAP] == 0) return false;
+        if (patch.engine == Engine.GRAINS || patch.engine.points()) return parameter == SIZE;
+        return patch.engine == Engine.MOTION && patch.values[PACKET] != 0
+                && (parameter == MOTION_SPAN || parameter == PACKET_DUTY);
     }
 
     static boolean visible(NoutSamplePatch patch, int parameter) {
         switch (parameter) {
+            case MUTATE_ORIGIN: case EVOLVE: case LISTEN: return patch.mutates();
             case PARTNER: return patch.usesPartner();
             case DENSITY: case SIZE: return patch.engine != Engine.WEAVE || patch.values[LAYERS] == 0;
             case WEAVE_LENGTH: return patch.values[LAYERS] != 0;
@@ -141,10 +150,10 @@ final class NoutEnginePages {
             case JITTER: return patch.engine != Engine.MOTION || patch.values[PACKET] != 0;
             case MOTOR_DEPTH: return patch.values[PACKET] == 1;
             case OUTER_RATE: case SYMMETRY: return patch.values[PACKET] == 1;
+            case WAVE_ORDER: return patch.values[WAVE_PROCESS] != 4;
             case WAVE_STRIDE: return patch.values[WAVE_ADVANCE] != 2;
             case SPLICE_WAIT: return patch.values[SPLICE] != 0;
-            case DECAY: return patch.engine == Engine.PARTIAL_TRAILS || patch.values[PRISM_MODE] == 4;
-            case FREQUENCY: return patch.values[MORPH_MODE] == 0;
+
             case GROUP: return patch.values[MODE] != 0;
             case EDGE: return patch.values[SHAPE] == 3;
             case BIAS: return patch.values[SPRAY] != 0;

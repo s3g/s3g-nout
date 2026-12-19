@@ -105,6 +105,8 @@ final class RoutFxEditor {
                     }
                 }
                 return true;
+            case KeyEvent.KEYCODE_BUTTON_X:
+                return owner.handleTapeBrake(press);
             case KeyEvent.KEYCODE_BUTTON_Y:
                 if (press) reset();
                 return true;

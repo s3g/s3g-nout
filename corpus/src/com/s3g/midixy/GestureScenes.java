@@ -16,7 +16,7 @@ final class GestureScenes {
     private static final int MIXER_EQ_VERSION = 26, EQ_FREQUENCY_VERSION = 27;
     private static final int MODULATION_VERSION = 28, SYNTH_EFFECT_VERSION = 29, ATTACK_CURVE_VERSION = 30;
     private static final int BANK_MUTE_VERSION = 31, MATERIAL_VERSION = 32, EXTENDED_MATERIAL = 33, DISTRIBUTED_RESTS = 34, CLIP_SLEW = 35;
-    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40, TRAVELLING_PLATES = 41, FOUR_CLIPS = 42, SOUND_ASSIGNMENTS = 43, REGION_FIELDS = 44, ENGINE_TRAVEL = 45, PLATE_SCREEN = 46, SIEVE_LAYOUT = 47, VORONOI_SCREEN = 48, FILTER_SCREEN = 49, PLATE_ENGINES = 50, ENGINE_DETAIL = 51;
+    private static final int ENGINE_DOMAINS = 36, CELL_TRANSITIONS = 37, CORPUS_ENVELOPES = 38, PHRASE_VERSION = 39, PLATE_DRIFT = 40, TRAVELLING_PLATES = 41, FOUR_CLIPS = 42, SOUND_ASSIGNMENTS = 43, REGION_FIELDS = 44, ENGINE_TRAVEL = 45, PLATE_SCREEN = 46, SIEVE_LAYOUT = 47, VORONOI_SCREEN = 48, FILTER_SCREEN = 49, PLATE_ENGINES = 50, ENGINE_DETAIL = 51, STEREO_INSERTS = 52, FIELD_SPECTRA = 53, CONTACT_ENGINES = 54, POINT_ENGINES = 55, FIELD_GRAINS = 56, GRAIN_WINDOWS = 57, TIME_WINDOWS = 58, MUTATE = 59;
     private static final int MAX_SAMPLES = GestureEngine.MAX_CAPTURE_MS / 8 + 2;
 
     static final class Scene {
@@ -198,8 +198,34 @@ final class GestureScenes {
         return false;
     }
 
+    private static boolean usesFieldSpectra(RoutSynth material) {
+        for (NoutSamplePatch[] row : material.samplePatches) for (NoutSamplePatch patch : row) {
+            if (patch.engine.points()) return true;
+            for (int i=NoutSamplePatch.DETAIL_PARAMETERS;i<NoutSamplePatch.PARAMETERS;i++)
+                if (patch.values[i]!=NoutSamplePatch.CONTROLS[i].initial) return true;
+        }
+        for (NoutParameterClip clip : material.clips.slots) for (int key : clip.lanes.keySet())
+            if (key < NoutParameterClip.MIX_BASE && NoutParameterClip.controlOf(key) >= NoutSamplePatch.DETAIL_PARAMETERS) return true;
+        return false;
+    }
+
+    private static int spectralControlVersion(int parameter) {
+        if (parameter >= NoutSamplePatch.TIME_PARAMETERS) return MUTATE;
+        if (parameter >= NoutSamplePatch.WINDOW_PARAMETERS) return TIME_WINDOWS;
+        if (parameter >= NoutSamplePatch.FIGURE_PARAMETERS) return GRAIN_WINDOWS;
+        if (parameter >= NoutSamplePatch.POINT_PARAMETERS) return FIELD_GRAINS;
+        return parameter >= NoutSamplePatch.CONTACT_PARAMETERS ? POINT_ENGINES : CONTACT_ENGINES;
+    }
+
     private static int plateStride(int version) {
-        return version >= ENGINE_DETAIL ? NoutSamplePatch.PARAMETERS
+        return version >= MUTATE ? NoutSamplePatch.PARAMETERS
+                : version >= TIME_WINDOWS ? NoutSamplePatch.TIME_PARAMETERS
+                : version >= GRAIN_WINDOWS ? NoutSamplePatch.WINDOW_PARAMETERS
+                : version >= FIELD_GRAINS ? NoutSamplePatch.FIGURE_PARAMETERS
+                : version >= POINT_ENGINES ? NoutSamplePatch.POINT_PARAMETERS
+                : version >= CONTACT_ENGINES ? NoutSamplePatch.CONTACT_PARAMETERS
+                : version >= FIELD_SPECTRA ? NoutSamplePatch.FIELD_PARAMETERS
+                : version >= ENGINE_DETAIL ? NoutSamplePatch.DETAIL_PARAMETERS
                 : version >= PLATE_ENGINES ? NoutSamplePatch.PLATE_PARAMETERS : NoutSamplePatch.TRAVEL_PARAMETERS;
     }
 
@@ -233,13 +259,34 @@ final class GestureScenes {
             version = Math.max(version, screen.atDefault() ? ENGINE_TRAVEL : VORONOI_SCREEN);
         }
 
+        if (scene.effects.usesStereoInserts()) version = STEREO_INSERTS;
+        for (Scene bank : banks) if (bank.synth != null && usesFieldSpectra(bank.synth)) version = FIELD_SPECTRA;
+        for (Scene bank : banks) if (bank.synth != null) {
+            for (NoutSamplePatch[] patches : bank.synth.samplePatches) for (NoutSamplePatch p : patches) {
+                if (p.values[NoutSamplePatch.LAYERS] > 4) version = Math.max(version, TIME_WINDOWS);
+                if (p.values[NoutSamplePatch.WAVE_PROCESS] > 2) version = Math.max(version, FIELD_GRAINS);
+                if (p.engine.points()) version = Math.max(version,
+                        p.engine.ordinal() >= NoutSamplePatch.Engine.SEAM.ordinal() ? FIELD_GRAINS : POINT_ENGINES);
+                for (int id = NoutSamplePatch.FIELD_PARAMETERS; id < NoutSamplePatch.PARAMETERS; id++)
+                    if (p.values[id] != NoutSamplePatch.CONTROLS[id].initial) version = Math.max(version,spectralControlVersion(id));
+            }
+            for (NoutParameterClip clip : bank.synth.clips.slots) for (int key : clip.lanes.keySet()) {
+                if (key >= NoutParameterClip.MIX_BASE) continue;
+                int id = NoutParameterClip.controlOf(key);
+                if (id >= NoutSamplePatch.FIELD_PARAMETERS) version = Math.max(version,spectralControlVersion(id));
+                if (id == NoutSamplePatch.LAYERS && java.util.Collections.max(clip.lanes.get(key).values()) > 4)
+                    version = Math.max(version, TIME_WINDOWS);
+                if (id == NoutSamplePatch.WAVE_PROCESS && java.util.Collections.max(clip.lanes.get(key).values()) > 2)
+                    version = Math.max(version, FIELD_GRAINS);
+            }
+        }
         out.writeInt(version);
         if (version >= LEGACY_PERCUSSION) {
             out.writeByte(banks.length);
             out.writeByte(scene.activeBank);
             out.writeShort(scene.bpm);
             out.writeByte(scene.master);
-            scene.effects.write(out);
+            scene.effects.write(out, version >= STEREO_INSERTS);
         } else if (version == MULTI_BANK_VERSION) {
             out.writeByte(scene.activeBank);
         }
@@ -337,7 +384,7 @@ final class GestureScenes {
     static Scene read(DataInputStream in) throws IOException {
         if (in.readInt() != MAGIC) throw new IOException("Unsupported scene format");
         int version = in.readInt();
-        if (version < 1 || version > ENGINE_DETAIL) {
+        if (version < 1 || version > MUTATE) {
             throw new IOException("Unsupported scene format");
         }
         Scene result;
@@ -348,7 +395,7 @@ final class GestureScenes {
             int bpm = version >= PERCUSSION_VERSION ? readBpm(in) : RoutPercussion.DEFAULT_BPM;
             int master = version >= PERCUSSION_VERSION ? bounded(in.readUnsignedByte(), 0, 100) : 100;
             RoutPercussionMix.Settings effects = version >= EFFECTS_VERSION
-                    ? RoutPercussionMix.Settings.read(in, version < MIXER_VERSION) : RoutPercussionMix.Settings.DEFAULT;
+                    ? RoutPercussionMix.Settings.read(in, version < MIXER_VERSION, version >= STEREO_INSERTS) : RoutPercussionMix.Settings.DEFAULT;
             Scene[] banks = new Scene[count];
             int[] oldTempos = new int[count];
             int bankVersion = version >= LEGACY_PERCUSSION ? version : SINGLE_BANK_VERSION;

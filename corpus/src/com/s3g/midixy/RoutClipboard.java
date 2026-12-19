@@ -41,7 +41,7 @@ abstract class RoutClipboard {
             patch = melodic ? bank.synth.patches[slot] : bank.percussion.patches[slot];
             name = melodic ? bank.synth.soundNames[slot] : null;
             sample = melodic ? bank.synth.samplePatch(slot) : null;
-            spectral = melodic && sample.engine.spectral();
+            spectral = melodic && sample.engine.points();
         }
 
         boolean canPaste(GestureEngine bank) {

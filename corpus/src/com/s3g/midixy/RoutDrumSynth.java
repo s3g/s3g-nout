@@ -32,6 +32,9 @@ final class RoutDrumSynth {
     private final int rate, fadeFrames, clapPeriod;
     private final float noiseSmoothing, mixSlew, dcSlew, msPerSample;
     private final RoutPercussionMix effects;
+    private final SlabRotary rotary;
+    private final SlabTape tape;
+    boolean tapeBrake;
     static final int VOICES = POLYPHONY + 1;
     private final Voice[] voices = new Voice[VOICES];
     private static final float VOICE_HEADROOM = .46f;
@@ -58,6 +61,9 @@ final class RoutDrumSynth {
         msPerSample = 1000f / rate;
         previewMix.route = RoutPercussion.Route.PREVIEW;
         effects = new RoutPercussionMix(rate);
+        rotary = new SlabRotary(rate);
+        tape = new SlabTape(rate);
+        configureEffects(RoutPercussionMix.Settings.DEFAULT, RoutPercussion.DEFAULT_BPM);
         fadeFrames = Math.max(1, rate / 250);
         clapPeriod = Math.max(1, rate / 126);
         noiseSmoothing = onePole(rate, 1900);
@@ -80,6 +86,8 @@ final class RoutDrumSynth {
 
     void configureEffects(RoutPercussionMix.Settings settings, int bpm) {
         effects.configure(settings, bpm);
+        rotary.configure(settings);
+        tape.configure(settings);
     }
 
 
@@ -377,6 +385,8 @@ final class RoutDrumSynth {
         if (wet) effects.render(stereo, start, end - start);
         if (synthVoices != null) synthVoices.mixEnsemble(stereo, start, end);
         if (corpusVoices != null) corpusVoices.mixEnsemble(stereo, start, end, meters);
+        rotary.process(stereo, start, end);
+        tape.process(stereo, start, end, tapeBrake);
         for (int frame = start; frame < end; frame++) {
             currentMaster += mixSlew * (master - currentMaster);
             currentOutputTrim += mixSlew * (outputTrim - currentOutputTrim);

@@ -98,8 +98,10 @@ final class RoutSynthField {
                 if (target.cell != cell && geometry.contains(target.cell))
                     siteLight(canvas, target.cell, lane.index, colors[lane.index], strength * .30f);
                 if (target.partnerCell != target.cell && target.partnerCell != cell
-                        && geometry.contains(target.partnerCell) && usesPartner(target.patch))
-                    siteLight(canvas, target.partnerCell, lane.index, colors[lane.index], strength * .22f);
+                        && geometry.contains(target.partnerCell)) {
+                    float share = partnerLight(target);
+                    if (share > 0) siteLight(canvas, target.partnerCell, lane.index, colors[lane.index], strength * share);
+                }
             }
             illuminate(canvas, cell, x, y, playable ? lane.index : GestureEngine.LANES,
                     playable ? colors[lane.index] : NEUTRAL, playable ? strength : strength * .42f);
@@ -121,10 +123,11 @@ final class RoutSynthField {
         if (selected >= 0) drawEditor(canvas, synth, typeface, density, selected);
     }
 
-    private static boolean usesPartner(NoutSamplePatch p) {
-        return p.pairedGrains() && p.value(NoutSamplePatch.SPREAD) > 0
-                || p.engine == NoutSamplePatch.Engine.MORPH && (p.value(NoutSamplePatch.AMPLITUDE) > 0
-                || p.values[NoutSamplePatch.MORPH_MODE] == 0 && p.value(NoutSamplePatch.FREQUENCY) > 0);
+    private static float partnerLight(NoutCorpusVoices.Target target) {
+        NoutSamplePatch p = target.patch;
+        if (p.engine == NoutSamplePatch.Engine.SEAM)
+            return .35f * (target.gesture < 0 ? 1f : target.edgeDepth) * p.value(NoutSamplePatch.COMPARE_DEPTH) * .01f;
+        return p.pairedGrains() && p.value(NoutSamplePatch.SPREAD) > 0 ? .22f : 0;
     }
 
     private void siteLight(Canvas c, int cell, int lane, int color, float gain) {

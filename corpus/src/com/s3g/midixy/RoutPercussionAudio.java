@@ -56,7 +56,7 @@ final class RoutPercussionAudio {
 
     void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
                   NoutSamplePatch patch, RoutPercussion.Route route, int adjacent, int crossing, int edgePartner, float edgeDepth) {
-        material(slot,corpus,cell,velocity,articulation,pathArticulation,pressure,patch,route,adjacent,crossing,edgePartner,edgeDepth,.5f);
+        material(slot,corpus,cell,velocity,articulation,pathArticulation,pressure,patch,route,adjacent,crossing,edgePartner,edgeDepth,patch!=null && patch.engine.points() ? -1f : .5f);
     }
 
     void material(int slot, NoutCorpus corpus, int cell, int velocity, int articulation, int pathArticulation, float pressure,
@@ -105,6 +105,7 @@ final class RoutPercussionAudio {
     }
 
     private volatile float master = 1;
+    volatile boolean tapeBrake;
     private int auditionPress;
 
     private volatile EffectState effectState = new EffectState(RoutPercussionMix.Settings.DEFAULT,
@@ -426,6 +427,7 @@ final class RoutPercussionAudio {
                     float[] capture = take == null ? null : recordSamples;
                     EffectState effect = effectState;
                     synth.configureEffects(effect.settings, effect.bpm);
+                    synth.tapeBrake = tapeBrake;
                     Preview request = preview;
                     if (request != lastPreview) {
                         synth.preview(request.patch);

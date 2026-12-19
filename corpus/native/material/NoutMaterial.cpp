@@ -449,6 +449,7 @@ Java_com_s3g_midixy_NoutCorpus_analyse(JNIEnv* env, jclass, jobjectArray paths, 
 #include "PlateResynth.h"
 #include "PlateConvolve.h"
 #include "PlateGenerate.h"
+#include "PlateSelfSim.h"
 
 namespace {
 Audio plateAudio(JNIEnv* env, jshortArray samples, int start, int length) {
@@ -510,14 +511,16 @@ Java_com_s3g_midixy_NoutTransform_render(JNIEnv* env, jobject self, jshortArray 
         jshortArray impulse, jint irFrames, jboolean tail, jint motionStart, jint motionLength,
         jint seed, jfloatArray dictionary, jint contour) {
     try {
-        if (frames < 1 || frames > rate*32 || length > rate*32 || mode < 0 || mode > 4)
+        if (frames < 1 || frames > rate*32 || length > rate*32 || mode < 0 || mode > 5)
             throw std::runtime_error("Plate exceeds the 32-second render limit");
         auto flag = env->GetFieldID(env->GetObjectClass(self), "cancelled", "Z");
         if (!flag) return nullptr;
         const auto cancelled = [&] { return bool(env->GetBooleanField(self, flag)); };
         Audio source = plateAudio(env, pcm, start, length), output;
         bool ok;
-        if (mode == 3) {
+        if (mode == 5) {
+            ok=slab_selfsim::render(source,output,blur,cancelled);
+        } else if (mode == 3) {
             if (motionLength > rate*32) throw std::runtime_error("A motion plate exceeds 32 seconds");
             if (motionStart == start && motionLength == length) {
                 ok = slab_generate::breed(source,source,output,seed,cancelled);

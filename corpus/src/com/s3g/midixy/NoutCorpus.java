@@ -33,11 +33,11 @@ final class NoutCorpus {
     private static native Object[] analyse(String[] files, int sort, int cells, int single,
                                            int perFile, int total, int rests, boolean legacy, boolean requireAll, boolean regions) throws IOException;
 
-    static final int MARKERS = 4, FREEZES = 5;
-    final short[] pcm, spectra, freezes;
+    static final int MARKERS = 4;
+    final short[] pcm, spectra;
     final int[] landmarks;
     final SlabPeriodMap[] periods;
-    final java.nio.ByteBuffer frames;
+    final java.nio.ByteBuffer frames, residual;
     private final float[] traits;
     private final int[] energyOrder, cellForFragment;
     final int[] index;
@@ -66,7 +66,7 @@ final class NoutCorpus {
         for (int cell = 0; cell < cells; cell++) if (populated(cell)) occupied++;
         playable = occupied;
         landmarks = new int[count * 2 * MARKERS];
-        freezes = new short[count * FREEZES * SPECTRAL_FRAMES * 2];
+        residual = java.nio.ByteBuffer.allocateDirect(Math.multiplyExact(pcm.length, 2));
         frames = NoutSpectral.prepare(this);
         periods = new SlabPeriodMap[count];
         for (int i=0;i<count;i++) periods[i]=new SlabPeriodMap(pcm,start(i),length(i));
